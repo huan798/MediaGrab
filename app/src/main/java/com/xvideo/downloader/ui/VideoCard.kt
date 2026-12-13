@@ -89,11 +89,19 @@ fun VideoCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Column {
-            if (result.variants.isEmpty()) {
+            when {
                 // 纯图片推文：方形网格（无播放器、无画质档位）
-                PhotoGrid(result, compact = false, onDownloadPhoto) { photoPreviewIndex = it }
-            } else {
-                CoverArea(result) { videoPreview = true }
+                result.variants.isEmpty() ->
+                    PhotoGrid(result, compact = false, onDownloadPhoto) { photoPreviewIndex = it }
+                // 图文混合推文：视频与图片统一方形网格并列
+                result.photos.isNotEmpty() ->
+                    MixedGrid(
+                        result, onDownloadPhoto,
+                        onOpenPhoto = { photoPreviewIndex = it },
+                        onPlayVideo = { videoPreview = true },
+                    )
+                // 纯视频推文：大封面
+                else -> CoverArea(result) { videoPreview = true }
             }
 
             // 作者行
@@ -185,17 +193,6 @@ fun VideoCard(
                         QualityMenu(result, menuExpanded, { menuExpanded = false }, onDownload)
                     }
                 }
-            }
-
-            // 图文混合：视频之外还带静态图
-            if (result.variants.isNotEmpty() && result.photos.isNotEmpty()) {
-                Text(
-                    "图片 · ${result.photos.size} 张，点图看大图，点角标单张下载",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
-                )
-                PhotoGrid(result, compact = true, onDownloadPhoto) { photoPreviewIndex = it }
             }
 
             // 卡片内下载进度 / 完成态
@@ -410,6 +407,126 @@ private fun CoverArea(result: ParseResult, onPlay: () -> Unit) {
                     color = Color.White,
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                )
+            }
+        }
+    }
+}
+
+/** 图文混合：视频格 + 图片格统一方形网格，一行 3 个并列 */
+@Composable
+private fun MixedGrid(
+    result: ParseResult,
+    onDownloadPhoto: (PhotoItem, Int) -> Unit,
+    onOpenPhoto: (Int) -> Unit,
+    onPlayVideo: () -> Unit,
+) {
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+        // 索引 0 = 视频，其余为图片（photoIndex = i - 1）
+        val cells = List(1 + result.photos.size) { it }
+        cells.chunked(3).forEach { row ->
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                row.forEach { i ->
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(12.dp)),
+                    ) {
+                        if (i == 0) {
+                            VideoCell(result, onPlayVideo)
+                        } else {
+                            val photo = result.photos[i - 1]
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .clickable { onOpenPhoto(i - 1) }
+                            ) {
+                                AsyncImage(
+                                    photo.url,
+                                    contentDescription = "图片 ${i}，点击查看大图",
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Crop,
+                                )
+                                Surface(
+                                    onClick = { onDownloadPhoto(photo, i - 1) },
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(6.dp)
+                                        .size(26.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Filled.Download,
+                                            contentDescription = "下载原图 ${i}",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+/** 网格里的视频格：海报 + 居中播放键 + 时长角标，点击弹浮窗播放器 */
+@Composable
+private fun VideoCell(result: ParseResult, onPlay: () -> Unit) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .clickable(onClick = onPlay)
+    ) {
+        result.posterUrl?.let {
+            AsyncImage(
+                it,
+                contentDescription = "视频，点击播放",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+        } ?: Box(
+            Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+        )
+        Box(
+            Modifier
+                .size(36.dp)
+                .align(Alignment.Center)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.55f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Filled.PlayArrow,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        if (result.durationMs > 0) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color.Black.copy(alpha = 0.62f),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp),
+            ) {
+                Text(
+                    formatDuration(result.durationMs),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                 )
             }
         }
