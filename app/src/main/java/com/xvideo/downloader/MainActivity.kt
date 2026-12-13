@@ -75,6 +75,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -188,10 +189,8 @@ fun MainScreen(
     var input by remember { mutableStateOf("") }
     var cards by remember { mutableStateOf<List<CardState>>(emptyList()) }
     var parsing by remember { mutableStateOf(false) }
-    var clipboardUrl by remember { mutableStateOf<String?>(null) }
 
     // 供生命周期观察器读取最新状态
-    val currentClipboardUrl by rememberUpdatedState(clipboardUrl)
     val currentLinks by rememberUpdatedState(links)
 
     fun setCard(url: String, state: CardState) {
@@ -232,23 +231,41 @@ fun MainScreen(
         }
     }
 
-    // 剪贴板自动识别：回到前台时读一次，发现 X 链接就弹提示条（Android 10+ 前台读取合法）
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                val text = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-                val found = extractUrls(text).firstOrNull()
-                if (found == null) {
-                    clipboardUrl = null
-                } else if (found != currentClipboardUrl && currentLinks.none { it == found }) {
-                    clipboardUrl = found
-                }
+    // 剪贴板自动识别：发现未解析过的新 X 链接 → 直接自动解析。
+    // 关键点：Android 10 起应用必须持有窗口焦点才能读剪贴板，ON_RESUME 时焦点往往还没到，
+    // 所以挂双钩子——「窗口获得焦点」为主（可靠），ON_RESUME 为辅（部分机型可用）。
+    // 另外：在 X 里点「复制链接」的瞬间系统不允许后台应用被唤醒，做不到全自动弹出；
+    // 体验最优解是切回本应用的一瞬间自动识别并开始解析。
+    fun checkClipboardForLinks() {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val text = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+        val found = extractUrls(text).firstOrNull()
+        if (found != null && currentLinks.none { it == found }) {
+            links = (links + found).distinct()
+            startParse(listOf(found))
+            scope.launch {
+                snackbarHostState.showSnackbar("已自动解析剪贴板里的 X 链接")
             }
         }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val composeView = LocalView.current
+    DisposableEffect(lifecycleOwner) {
+        // 主钩子：窗口获得焦点（此时剪贴板必定可读）
+        val focusListener = android.view.ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+            if (hasFocus) checkClipboardForLinks()
+        }
+        composeView.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
+        // 辅钩子：ON_RESUME
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) checkClipboardForLinks()
+        }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            composeView.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     // 下载进度轮询
@@ -298,49 +315,7 @@ fun MainScreen(
                 }
             }
         },
-        bottomBar = {
-            clipboardUrl?.let { url ->
-                Surface(
-                    color = MaterialTheme.colorScheme.inverseSurface,
-                    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-                    shape = RoundedCornerShape(16.dp),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    Row(
-                        Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            "发现 X 链接",
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(
-                            onClick = {
-                                clipboardUrl = null
-                                links = (links + url).distinct()
-                                startParse(listOf(url))
-                            },
-                            colors = ButtonDefaults.textButtonColors(
-                                contentColor = MaterialTheme.colorScheme.inversePrimary,
-                            ),
-                        ) { Text("立即解析") }
-                        TextButton(
-                            onClick = { clipboardUrl = null },
-                            colors = ButtonDefaults.textButtonColors(
-                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            ),
-                        ) { Text("忽略") }
-                    }
-                }
-            }
-        },
+        bottomBar = {},
     ) { innerPadding ->
         Column(
             Modifier

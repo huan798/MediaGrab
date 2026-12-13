@@ -32,5 +32,11 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <!-- 仅调试用：adb 注入剪贴板以自动化测试剪贴板自动解析（代码内在非 debug 构建直接 return） -->
+        <receiver
+            android:name=".DebugClipboardReceiver"
+            android:exported="true"
+            tools:ignore="ExportedReceiver" />
     </application>
 </manifest>
