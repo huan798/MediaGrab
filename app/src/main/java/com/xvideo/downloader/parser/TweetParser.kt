@@ -224,14 +224,12 @@ object TweetParser {
         )
     }
 
-    /** 从直链文件名推算清晰度标签，如 /video/1280x720/... → 720p */
+    /** 从直链推算清晰度标签：匹配 URL 中的 宽x高（兼容 /video/WxH/ 与 /vid/avc1/WxH/ 两种路径） */
     private fun parseQuality(url: String): String {
-        val m = Pattern.compile("/video/(\\d+)x(\\d+)/").matcher(url)
+        val m = Pattern.compile("(\\d{3,4})x(\\d{3,4})").matcher(url)
         if (m.find()) {
-            val h = m.group(2)!!.toInt()
-            return "${h}p"
+            return "${m.group(2)}p"
         }
-        // 兜底：按码率估算
         return "unknown"
     }
 }
