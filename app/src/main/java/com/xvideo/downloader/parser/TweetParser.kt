@@ -1,9 +1,14 @@
 package com.xvideo.downloader.parser
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
@@ -31,9 +36,8 @@ data class ParseResult(
 class ParseException(message: String) : Exception(message)
 
 /**
- * 纯客户端解析器，两级链路、无需登录/Cookie：
- *   1. X syndication 公开接口（cdn.syndication.twimg.com）
- *   2. FxTwitter 公共 API（api.fxtwitter.com，敏感/NSFW 内容兜底）
+ * 纯客户端解析器：syndication 快通道 + 多通道并行兜底，无需登录/Cookie。
+ * 可选接入 cobalt 兼容自定义后端作为第四通道。
  */
 object TweetParser {
 
@@ -51,40 +55,62 @@ object TweetParser {
     }
 
     /**
-     * 解析单条推文。三级解析链路，全程无需登录/Cookie：
-     *   1. X syndication 公开接口（快，覆盖公开普通推文）
-     *   2. FxTwitter 公共 API（免 Key 免登录，其后端 Elongator 可拿到部分敏感/NSFW 内容）
-     *   3. VxTwitter 公共 API（免 Key 免登录，NSFW 覆盖与 FxTwitter 互补）
+     * 解析单条推文，全程无需登录/Cookie：
+     *   快通道：X syndication 公开接口（cdn.syndication.twimg.com，覆盖公开普通推文）
+     *   兜底通道【并行竞争，任一成功即返回】：
+     *     - FxTwitter 公共 API（后端 Elongator 可拿到部分敏感/NSFW 内容）
+     *     - VxTwitter 公共 API（NSFW 覆盖与 FxTwitter 互补）
+     *     - cobalt 兼容自定义后端（需在设置里填后端地址，留空则跳过）
      */
-    suspend fun parse(tweetUrl: String): ParseResult = withContext(Dispatchers.IO) {
-        val tweetId = extractTweetId(tweetUrl)
-            ?: throw ParseException("无法从链接中提取推文 ID：$tweetUrl")
+    suspend fun parse(tweetUrl: String, cobaltBase: String? = null): ParseResult =
+        withContext(Dispatchers.IO) {
+            val tweetId = extractTweetId(tweetUrl)
+                ?: throw ParseException("无法从链接中提取推文 ID：$tweetUrl")
 
-        val errors = mutableListOf<String>()
+            val errors = mutableListOf<String>()
 
-        try {
-            return@withContext parseBySyndication(tweetUrl, tweetId)
-        } catch (e: Exception) {
-            errors.add("syndication: ${e.message}")
+            try {
+                return@withContext parseBySyndication(tweetUrl, tweetId)
+            } catch (e: Exception) {
+                errors.add("syndication: ${e.message}")
+            }
+
+            // 兜底通道并行竞争：最先成功者胜出，其余取消（比串行快一倍以上）
+            val attempts = mutableListOf(
+                "fxtwitter" to { parseByFxtwitter(tweetUrl, tweetId) },
+                "vxtwitter" to { parseByVxtwitter(tweetUrl, tweetId) },
+            )
+            cobaltBase?.takeIf { it.isNotBlank() }?.let {
+                attempts.add("cobalt" to { parseByCobalt(tweetUrl, it) })
+            }
+
+            coroutineScope {
+                val pending = attempts
+                    .map { (name, fn) -> name to async { runCatching { fn() } } }
+                    .toMutableList()
+
+                while (pending.isNotEmpty()) {
+                    val (idx, result) = select<Pair<Int, Result<ParseResult>>> {
+                        pending.forEachIndexed { i, (_, deferred) ->
+                            deferred.onAwait { i to it }
+                        }
+                    }
+                    pending.removeAt(idx)
+
+                    result.getOrNull()?.let { parsed ->
+                        pending.forEach { (_, deferred) -> deferred.cancel() }
+                        return@coroutineScope parsed
+                    }
+                    result.exceptionOrNull()?.let {
+                        errors.add("${attempts.getOrNull(idx)?.first ?: "unknown"}: ${it.message}")
+                    }
+                }
+                throw ParseException(
+                    "所有解析通道均失败：${errors.joinToString("；")}" +
+                        "（若推文已删除、受保护或强年龄限制，可能无法免登录获取）"
+                )
+            }
         }
-
-        try {
-            return@withContext parseByFxtwitter(tweetUrl, tweetId)
-        } catch (e: Exception) {
-            errors.add("fxtwitter: ${e.message}")
-        }
-
-        try {
-            return@withContext parseByVxtwitter(tweetUrl, tweetId)
-        } catch (e: Exception) {
-            errors.add("vxtwitter: ${e.message}")
-        }
-
-        throw ParseException(
-            "三个解析通道均失败：${errors.joinToString("；")}" +
-                "（若推文已删除、受保护或强年龄限制，可能无法免登录获取）"
-        )
-    }
 
     /** 通道 1：X syndication 公开接口 */
     private fun parseBySyndication(tweetUrl: String, tweetId: String): ParseResult {
@@ -123,6 +149,25 @@ object TweetParser {
         return parseVxtwitterJson(tweetUrl, tweetId, body)
     }
 
+    /** 通道 4：cobalt 兼容自定义后端（github.com/imputnet/cobalt，设置里可配地址） */
+    private fun parseByCobalt(tweetUrl: String, baseUrl: String): ParseResult {
+        val base = baseUrl.trim().trimEnd('/')
+        val payload = JSONObject().apply {
+            put("url", tweetUrl)
+            put("videoQuality", "max")
+            put("filenameStyle", "basic")
+        }
+        val request = Request.Builder()
+            .url("$base/")
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+
+        val body = httpGet(request)
+        return parseCobaltJson(tweetUrl, body)
+    }
+
     private fun httpGet(request: Request): String = try {
         client.newCall(request).execute().use { resp ->
             if (!resp.isSuccessful) throw ParseException("接口返回 HTTP ${resp.code}")
@@ -146,14 +191,18 @@ object TweetParser {
             ?: root.optJSONArray("media")
             ?: throw ParseException("该推文中没有检测到媒体内容")
 
-        for (i in 0 until media.length()) {
-            val item = media.optJSONObject(i) ?: continue
-            if (!item.optString("type").contains("video") &&
-                item.optString("type") != "animated_gif") continue
+        // 多视频推文：所有视频媒体都收集，标签加"视频N·"前缀；单视频保持原有档位标签
+        val videoItems = (0 until media.length()).mapNotNull { media.optJSONObject(it) }
+            .filter {
+                it.optString("type").contains("video") || it.optString("type") == "animated_gif"
+            }
+        val multi = videoItems.size > 1
 
+        for ((idx, item) in videoItems.withIndex()) {
             val videoInfo = item.optJSONObject("video_info") ?: continue
             val durationMs = videoInfo.optLong("duration_millis", 0L)
             val poster = item.optString("media_url_https").ifBlank { null }
+            val prefix = if (multi) "视频${idx + 1} · " else ""
 
             // 收集所有 mp4 直链，按码率降序
             val variants = videoInfo.optJSONArray("variants")
@@ -164,7 +213,7 @@ object TweetParser {
                         val url = v.optString("url")
                         if (contentType != "video/mp4" || url.isBlank()) return@mapNotNull null
                         VideoVariant(
-                            quality = parseQuality(url),
+                            quality = "$prefix${parseQuality(url)}",
                             bitrate = v.optInt("bitrate", 0),
                             url = url
                         )
@@ -215,13 +264,15 @@ object TweetParser {
             throw ParseException("推文中没有可下载的视频（可能是纯图片）")
         }
 
+        val multi = videos.length() > 1
         val variants = (0 until videos.length()).mapNotNull { i ->
             val v = videos.optJSONObject(i) ?: return@mapNotNull null
             val url = v.optString("url")
             if (url.isBlank()) return@mapNotNull null
             val height = v.optInt("height", 0)
+            val label = if (height > 0) "${height}p" else "原始画质"
             VideoVariant(
-                quality = if (height > 0) "${height}p" else "原始画质",
+                quality = if (multi) "视频${i + 1} · $label" else label,
                 bitrate = v.optInt("bitrate", height), // 无码率时用高度近似排序
                 url = url
             )
@@ -258,15 +309,18 @@ object TweetParser {
         val media = root.optJSONArray("media_extended")
             ?: throw ParseException("接口未返回媒体内容")
 
-        val variants = (0 until media.length()).mapNotNull { i ->
-            val m = media.optJSONObject(i) ?: return@mapNotNull null
+        // 多视频推文：收集全部视频条目，图片跳过
+        val videoEntries = (0 until media.length()).mapNotNull { media.optJSONObject(it) }
+            .filter { it.optString("url").isNotBlank() && it.optString("type") != "photo" }
+        val multi = videoEntries.size > 1
+
+        val variants = videoEntries.mapIndexed { i, m ->
             val url = m.optString("url")
-            if (url.isBlank()) return@mapNotNull null
-            if (m.optString("type") == "photo") return@mapNotNull null // 纯图片条目跳过
             val size = m.optJSONObject("size")
             val height = size?.optInt("height", 0) ?: 0
+            val label = if (height > 0) "${height}p" else "原始画质"
             VideoVariant(
-                quality = if (height > 0) "${height}p" else "原始画质",
+                quality = if (multi) "视频${i + 1} · $label" else label,
                 bitrate = height, // 用高度近似排序
                 url = url
             )
@@ -294,5 +348,59 @@ object TweetParser {
             return "${m.group(2)}p"
         }
         return "unknown"
+    }
+
+    /**
+     * 解析 cobalt 兼容后端的 JSON 响应：
+     *   {"status":"tunnel"/"redirect","url":"...mp4"}            单视频（后端已选最高画质）
+     *   {"status":"picker","picker":[{"type":"video","url":..}]}  多视频
+     *   {"status":"error","error":{"code":...}}
+     */
+    fun parseCobaltJson(tweetUrl: String, json: String): ParseResult {
+        val root = JSONObject(json)
+        val tweetId = extractTweetId(tweetUrl) ?: "video"
+        val author = "推文 $tweetId"
+
+        return when (root.optString("status")) {
+            "tunnel", "redirect", "stream" -> {
+                val url = root.optString("url")
+                if (url.isBlank()) throw ParseException("后端未返回视频地址")
+                ParseResult(
+                    tweetUrl = tweetUrl,
+                    title = author,
+                    author = author,
+                    thumbnailUrl = null,
+                    posterUrl = null,
+                    durationMs = 0L,
+                    variants = listOf(VideoVariant("原画", 999999, url)),
+                )
+            }
+            "picker" -> {
+                val arr = root.optJSONArray("picker")
+                    ?: throw ParseException("后端 picker 响应异常")
+                val variants = (0 until arr.length()).mapNotNull { i ->
+                    val item = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val url = item.optString("url")
+                    if (url.isBlank() || item.optString("type") == "photo") return@mapNotNull null
+                    VideoVariant("视频${i + 1}", 999999 - i, url)
+                }
+                if (variants.isEmpty()) throw ParseException("后端未返回可下载的视频")
+                ParseResult(
+                    tweetUrl = tweetUrl,
+                    title = author,
+                    author = author,
+                    thumbnailUrl = null,
+                    posterUrl = null,
+                    durationMs = 0L,
+                    variants = variants,
+                )
+            }
+            "error" -> throw ParseException(
+                "后端返回错误：${root.optJSONObject("error")?.optString("code") ?: "unknown"}"
+            )
+            else -> throw ParseException(
+                "后端返回未知状态：${root.optString("status").ifBlank { "空" }}"
+            )
+        }
     }
 }

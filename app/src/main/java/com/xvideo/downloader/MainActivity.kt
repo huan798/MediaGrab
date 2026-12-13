@@ -42,6 +42,8 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -101,6 +103,7 @@ import kotlinx.coroutines.launch
 
 private val Context.dataStore by preferencesDataStore(name = "settings")
 private val KEY_THEME = stringPreferencesKey("theme_mode")
+private val KEY_BACKEND = stringPreferencesKey("cobalt_backend")
 
 private suspend fun readThemeMode(context: Context): ThemeMode =
     context.dataStore.data.first()[KEY_THEME]
@@ -109,6 +112,13 @@ private suspend fun readThemeMode(context: Context): ThemeMode =
 
 private suspend fun writeThemeMode(context: Context, mode: ThemeMode) {
     context.dataStore.edit { it[KEY_THEME] = mode.name }
+}
+
+private suspend fun readBackendUrl(context: Context): String =
+    context.dataStore.data.first()[KEY_BACKEND].orEmpty()
+
+private suspend fun writeBackendUrl(context: Context, value: String) {
+    context.dataStore.edit { it[KEY_BACKEND] = value }
 }
 
 class MainActivity : ComponentActivity() {
@@ -189,6 +199,9 @@ fun MainScreen(
     var input by remember { mutableStateOf("") }
     var cards by remember { mutableStateOf<List<CardState>>(emptyList()) }
     var parsing by remember { mutableStateOf(false) }
+    var backendUrl by remember { mutableStateOf("") }
+    var showSettings by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { backendUrl = readBackendUrl(context) }
 
     // 供生命周期观察器读取最新状态
     val currentLinks by rememberUpdatedState(links)
@@ -202,11 +215,15 @@ fun MainScreen(
 
     suspend fun parseOne(url: String) {
         setCard(url, CardState.Loading(url))
+        // 直接读 DataStore（有内存缓存）：剪贴板自动解析可能早于设置加载完成触发，
+        // 用状态变量会读到空值而漏掉 cobalt 通道
+        val backend = readBackendUrl(context).ifBlank { null }
         setCard(
             url,
             try {
-                CardState.Success(url, TweetParser.parse(url))
+                CardState.Success(url, TweetParser.parse(url, backend))
             } catch (e: Exception) {
+                android.util.Log.e("XVD", "parse failed for $url", e)
                 CardState.Failed(url, e.message ?: "解析失败")
             },
         )
@@ -286,6 +303,44 @@ fun MainScreen(
         }
     }
 
+    if (showSettings) {
+        // 注意：不能用这里新起的 rememberCoroutineScope——对话框关闭即被取消，写入会丢失
+        var text by remember { mutableStateOf(backendUrl) }
+        AlertDialog(
+            onDismissRequest = { showSettings = false },
+            title = { Text("解析设置") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        singleLine = true,
+                        label = { Text("cobalt 后端地址") },
+                        placeholder = { Text("https://your-cobalt.example.com") },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "可选：填入自建或社区 cobalt 实例（见 instances.cobalt.best）" +
+                            "作为第四解析通道，留空则跳过。视频链接会发给该服务，" +
+                            "请只用可信实例。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    backendUrl = text.trim()
+                    showSettings = false
+                    scope.launch { writeBackendUrl(context, backendUrl) }
+                }) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSettings = false }) { Text("取消") }
+            },
+        )
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
@@ -302,6 +357,10 @@ fun MainScreen(
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.weight(1f))
+                // 设置：cobalt 自定义后端（第四解析通道）
+                IconButton(onClick = { showSettings = true }) {
+                    Icon(Icons.Filled.Settings, contentDescription = "设置")
+                }
                 // 主题循环切换：跟随系统 → 浅色 → 深色
                 IconButton(onClick = { onThemeModeChange(themeMode.next()) }) {
                     Icon(
