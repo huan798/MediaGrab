@@ -8,7 +8,9 @@ X（原 Twitter）视频下载器 Android App。
 - 解析结果以内嵌视频卡片展示，可直接流式播放（Media3 ExoPlayer）
 - 每条视频卡片带下载图标，点击弹出分辨率选择菜单
 - 选择分辨率后通过系统 DownloadManager 下载（通知栏进度、断点续传）
-- 解析走 X 公开 syndication 接口，纯客户端、无需登录
+- 解析链路两级兜底，全程免登录、无需 Cookie：
+  1. X 公开 syndication 接口（普通公开推文）
+  2. FxTwitter 公共 API（`api.fxtwitter.com`，其服务端可解析敏感/NSFW 内容）
 
 ## 技术栈
 
