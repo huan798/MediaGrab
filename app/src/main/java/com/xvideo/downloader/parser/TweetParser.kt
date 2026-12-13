@@ -51,10 +51,10 @@ object TweetParser {
     }
 
     /**
-     * 解析单条推文。两级解析链路，全程无需登录/Cookie：
+     * 解析单条推文。三级解析链路，全程无需登录/Cookie：
      *   1. X syndication 公开接口（快，覆盖公开普通推文）
-     *   2. FxTwitter 公共 API（免 Key 免登录，其后端 Elongator 服务可拿到
-     *      敏感/NSFW 内容，参考 github.com/FixTweet/FxTwitter 与 FixEmbed/elongator）
+     *   2. FxTwitter 公共 API（免 Key 免登录，其后端 Elongator 可拿到部分敏感/NSFW 内容）
+     *   3. VxTwitter 公共 API（免 Key 免登录，NSFW 覆盖与 FxTwitter 互补）
      */
     suspend fun parse(tweetUrl: String): ParseResult = withContext(Dispatchers.IO) {
         val tweetId = extractTweetId(tweetUrl)
@@ -74,9 +74,15 @@ object TweetParser {
             errors.add("fxtwitter: ${e.message}")
         }
 
+        try {
+            return@withContext parseByVxtwitter(tweetUrl, tweetId)
+        } catch (e: Exception) {
+            errors.add("vxtwitter: ${e.message}")
+        }
+
         throw ParseException(
-            "两个解析通道均失败：${errors.joinToString("；")}" +
-                "（若推文为 NSFW 或整账号年龄受限，可能无法免登录获取）"
+            "三个解析通道均失败：${errors.joinToString("；")}" +
+                "（若推文已删除、受保护或强年龄限制，可能无法免登录获取）"
         )
     }
 
@@ -103,6 +109,18 @@ object TweetParser {
 
         val body = httpGet(request)
         return parseFxtwitterJson(tweetUrl, tweetId, body)
+    }
+
+    /** 通道 3：VxTwitter 公共 API（NSFW 覆盖与 FxTwitter 互补） */
+    private fun parseByVxtwitter(tweetUrl: String, tweetId: String): ParseResult {
+        val apiUrl = "https://api.vxtwitter.com/Twitter/status/$tweetId"
+        val request = Request.Builder()
+            .url(apiUrl)
+            .header("User-Agent", "XVideoDownloader/1.0")
+            .build()
+
+        val body = httpGet(request)
+        return parseVxtwitterJson(tweetUrl, tweetId, body)
     }
 
     private fun httpGet(request: Request): String = try {
@@ -220,6 +238,51 @@ object TweetParser {
             thumbnailUrl = poster,
             posterUrl = poster,
             durationMs = 0L,
+            variants = variants
+        )
+    }
+
+    /**
+     * 解析 VxTwitter API 返回的 JSON：
+     * { user_name, user_screen_name, text, possibly_sensitive,
+     *   media_extended: [{type, url, size:{width,height}, duration_millis}], mediaURLs: [...] }
+     */
+    fun parseVxtwitterJson(tweetUrl: String, tweetId: String, json: String): ParseResult {
+        val root = JSONObject(json)
+
+        val author = root.optString("user_name").ifBlank { root.optString("user_screen_name") }
+        val text = root.optString("text").orEmpty().take(60)
+        val title = if (text.isBlank()) "$author 的视频" else "$author：$text"
+        val sensitive = root.optBoolean("possibly_sensitive", false)
+
+        val media = root.optJSONArray("media_extended")
+            ?: throw ParseException("接口未返回媒体内容")
+
+        val variants = (0 until media.length()).mapNotNull { i ->
+            val m = media.optJSONObject(i) ?: return@mapNotNull null
+            val url = m.optString("url")
+            if (url.isBlank()) return@mapNotNull null
+            if (m.optString("type") == "photo") return@mapNotNull null // 纯图片条目跳过
+            val size = m.optJSONObject("size")
+            val height = size?.optInt("height", 0) ?: 0
+            VideoVariant(
+                quality = if (height > 0) "${height}p" else "原始画质",
+                bitrate = height, // 用高度近似排序
+                url = url
+            )
+        }.sortedByDescending { it.bitrate }
+            .distinctBy { it.url }
+
+        if (variants.isEmpty()) {
+            throw ParseException(if (sensitive) "敏感内容未返回视频" else "推文中没有可下载的视频")
+        }
+        return ParseResult(
+            tweetUrl = tweetUrl,
+            title = title,
+            author = author,
+            thumbnailUrl = null,
+            posterUrl = null,
+            durationMs = media.optJSONObject(0)?.optLong("duration_millis", 0L) ?: 0L,
             variants = variants
         )
     }

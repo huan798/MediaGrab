@@ -77,8 +77,9 @@ fun VideoCard(result: ParseResult, modifier: Modifier = Modifier) {
                         modifier = Modifier.padding(horizontal = 12.dp)
                     )
                     result.variants.forEach { v ->
+                        val meta = if (v.bitrate >= 1000) "  (${v.bitrate / 1000}kbps)" else ""
                         DropdownMenuItem(
-                            text = { Text("${v.quality}  (${v.bitrate / 1000}kbps)") },
+                            text = { Text("${v.quality}$meta") },
                             onClick = {
                                 menuExpanded = false
                                 VideoDownloader.download(context, tweetIdOf(result), v)
