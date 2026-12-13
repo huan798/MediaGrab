@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
@@ -75,6 +76,7 @@ fun VideoCard(
     modifier: Modifier = Modifier,
     onDownloadPhoto: (PhotoItem, Int) -> Unit = { _, _ -> },
     onDownloadAllPhotos: () -> Unit = {},
+    onDownloadEverything: (VideoVariant) -> Unit = {},
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var videoPreview by remember { mutableStateOf(false) }
@@ -97,6 +99,7 @@ fun VideoCard(
                 result.photos.isNotEmpty() ->
                     MixedGrid(
                         result, onDownloadPhoto,
+                        onDownloadVideo = { onDownload(bestVariant(result)) },
                         onOpenPhoto = { photoPreviewIndex = it },
                         onPlayVideo = { videoPreview = true },
                     )
@@ -131,8 +134,8 @@ fun VideoCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                // 一键下载本推文全部图片（单图推文等于直接下载原图）
-                if (result.photos.isNotEmpty()) {
+                // 一键下载全部图片：纯图片推文的下载入口；混合推文并入画质行「全部」按钮，避免双按钮冲突
+                if (result.variants.isEmpty() && result.photos.isNotEmpty()) {
                     FilledTonalIconButton(
                         onClick = onDownloadAllPhotos,
                         modifier = Modifier.size(34.dp),
@@ -158,8 +161,9 @@ fun VideoCard(
                 )
             }
 
-            // 画质 pill + 下载按钮（仅视频推文）
+            // 画质 pill + 下载按钮（视频推文；混合推文选画质 = 视频 + 全部图片一起下载）
             if (result.variants.isNotEmpty()) {
+                val mixed = result.photos.isNotEmpty()
                 Row(
                     Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -183,14 +187,17 @@ fun VideoCard(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    Icons.Filled.Download,
-                                    contentDescription = "下载",
+                                    if (mixed) Icons.AutoMirrored.Filled.PlaylistAdd
+                                    else Icons.Filled.Download,
+                                    contentDescription = if (mixed) "下载全部（视频+图片）" else "下载",
                                     tint = MaterialTheme.colorScheme.onPrimary,
                                     modifier = Modifier.size(22.dp),
                                 )
                             }
                         }
-                        QualityMenu(result, menuExpanded, { menuExpanded = false }, onDownload)
+                        val onSelect: (VideoVariant) -> Unit =
+                            if (mixed) onDownloadEverything else onDownload
+                        QualityMenu(result, menuExpanded, { menuExpanded = false }, onSelect)
                     }
                 }
             }
@@ -418,6 +425,7 @@ private fun CoverArea(result: ParseResult, onPlay: () -> Unit) {
 private fun MixedGrid(
     result: ParseResult,
     onDownloadPhoto: (PhotoItem, Int) -> Unit,
+    onDownloadVideo: () -> Unit,
     onOpenPhoto: (Int) -> Unit,
     onPlayVideo: () -> Unit,
 ) {
@@ -437,7 +445,7 @@ private fun MixedGrid(
                             .clip(RoundedCornerShape(12.dp)),
                     ) {
                         if (i == 0) {
-                            VideoCell(result, onPlayVideo)
+                            VideoCell(result, onPlayVideo, onDownloadVideo)
                         } else {
                             val photo = result.photos[i - 1]
                             Box(
@@ -479,9 +487,9 @@ private fun MixedGrid(
     }
 }
 
-/** 网格里的视频格：海报 + 居中播放键 + 时长角标，点击弹浮窗播放器 */
+/** 网格里的视频格：海报 + 居中播放键 + 时长角标（左下）+ 下载角标（右下），点主体弹浮窗播放 */
 @Composable
-private fun VideoCell(result: ParseResult, onPlay: () -> Unit) {
+private fun VideoCell(result: ParseResult, onPlay: () -> Unit, onDownload: () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
@@ -519,7 +527,7 @@ private fun VideoCell(result: ParseResult, onPlay: () -> Unit) {
                 shape = RoundedCornerShape(999.dp),
                 color = Color.Black.copy(alpha = 0.62f),
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
+                    .align(Alignment.BottomStart)
                     .padding(6.dp),
             ) {
                 Text(
@@ -527,6 +535,25 @@ private fun VideoCell(result: ParseResult, onPlay: () -> Unit) {
                     color = Color.White,
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                )
+            }
+        }
+        // 下载角标：直接下载最高画质视频（选画质走下方画质菜单）
+        Surface(
+            onClick = onDownload,
+            shape = CircleShape,
+            color = Color.Black.copy(alpha = 0.55f),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(6.dp)
+                .size(26.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    Icons.Filled.Download,
+                    contentDescription = "下载视频",
+                    tint = Color.White,
+                    modifier = Modifier.size(14.dp),
                 )
             }
         }

@@ -600,6 +600,27 @@ fun MainScreen(
                                         ),
                                     )
                                 },
+                                onDownloadEverything = { variant ->
+                                    // 混合推文一键下载全部：选中画质视频 + 全部图片，聚合进度
+                                    val tweetId =
+                                        TweetParser.extractTweetId(card.url) ?: "media"
+                                    val videoId =
+                                        VideoDownloader.download(context, tweetId, variant)
+                                    val photoIds = VideoDownloader.downloadPhotos(
+                                        context, tweetId,
+                                        card.result.photos.mapIndexed { i, p -> i to p },
+                                    )
+                                    setCard(
+                                        card.url,
+                                        card.copy(
+                                            download = DownloadUi(
+                                                listOf(videoId) + photoIds,
+                                                "全部", DlStatus.Running(0),
+                                                location = "Movies 与 Pictures/XVideoDownloader",
+                                            )
+                                        ),
+                                    )
+                                },
                                 onDownloadPhoto = { photo, index ->
                                     val tweetId =
                                         TweetParser.extractTweetId(card.url) ?: "photo"
