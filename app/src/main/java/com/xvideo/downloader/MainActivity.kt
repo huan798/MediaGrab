@@ -69,7 +69,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -104,6 +103,7 @@ import kotlinx.coroutines.launch
 private val Context.dataStore by preferencesDataStore(name = "settings")
 private val KEY_THEME = stringPreferencesKey("theme_mode")
 private val KEY_BACKEND = stringPreferencesKey("cobalt_backend")
+private val KEY_PARSED_HISTORY = stringPreferencesKey("parsed_history")
 
 private suspend fun readThemeMode(context: Context): ThemeMode =
     context.dataStore.data.first()[KEY_THEME]
@@ -119,6 +119,20 @@ private suspend fun readBackendUrl(context: Context): String =
 
 private suspend fun writeBackendUrl(context: Context, value: String) {
     context.dataStore.edit { it[KEY_BACKEND] = value }
+}
+
+/** 已自动解析过的链接历史（持久化）：剪贴板里残留旧链接时不再反复触发解析 */
+private suspend fun readParsedHistory(context: Context): Set<String> =
+    context.dataStore.data.first()[KEY_PARSED_HISTORY]
+        .orEmpty().split("\n").filter { it.isNotBlank() }.toSet()
+
+private suspend fun addParsedHistory(context: Context, urls: Collection<String>) {
+    if (urls.isEmpty()) return
+    context.dataStore.edit { prefs ->
+        val old = prefs[KEY_PARSED_HISTORY].orEmpty()
+            .split("\n").filter { it.isNotBlank() }
+        prefs[KEY_PARSED_HISTORY] = (old + urls).distinct().takeLast(200).joinToString("\n")
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -201,10 +215,9 @@ fun MainScreen(
     var parsing by remember { mutableStateOf(false) }
     var backendUrl by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(false) }
+    var parsedHistory by remember { mutableStateOf(setOf<String>()) }
+    var historyLoaded by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { backendUrl = readBackendUrl(context) }
-
-    // 供生命周期观察器读取最新状态
-    val currentLinks by rememberUpdatedState(links)
 
     fun setCard(url: String, state: CardState) {
         cards = cards.toMutableList().also { list ->
@@ -254,11 +267,23 @@ fun MainScreen(
     // 另外：在 X 里点「复制链接」的瞬间系统不允许后台应用被唤醒，做不到全自动弹出；
     // 体验最优解是切回本应用的一瞬间自动识别并开始解析。
     fun checkClipboardForLinks() {
+        // 关键：必须等解析历史加载完成再做去重判断，否则冷启动第一帧
+        // 窗口焦点钩子先触发、历史还是空集合，去重必然失效
+        if (!historyLoaded) return
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val text = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
         val found = extractUrls(text).firstOrNull()
-        if (found != null && currentLinks.none { it == found }) {
+        if (found == null) return
+        // 双重去重：本会话已加过 → 跳过；历史上自动解析过（含失败）→ 跳过。
+        // 注意：这里必须直接读状态变量（即时生效）——rememberUpdatedState 要等重组
+        // 才更新，在 LaunchedEffect 里同步调用会读到旧值，冷启动去重就会失效。
+        if (links.none { it == found } && found !in parsedHistory) {
             links = (links + found).distinct()
+            // 记入历史（成功或失败都记）：失败也记，避免每次开 app 都重试同一个死链接
+            scope.launch {
+                addParsedHistory(context, listOf(found))
+                parsedHistory = readParsedHistory(context)
+            }
             startParse(listOf(found))
             scope.launch {
                 snackbarHostState.showSnackbar("已自动解析剪贴板里的 X 链接")
@@ -283,6 +308,14 @@ fun MainScreen(
             composeView.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
+    }
+
+    // 历史加载完成后再主动补查一次剪贴板：焦点/ON_RESUME 钩子可能在加载完成前
+    // 就触发过并被上面的门槛拦下，不补查会导致这次粘贴永远不被识别
+    LaunchedEffect(Unit) {
+        parsedHistory = readParsedHistory(context)
+        historyLoaded = true
+        checkClipboardForLinks()
     }
 
     // 下载进度轮询
@@ -320,9 +353,9 @@ fun MainScreen(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "可选：填入自建或社区 cobalt 实例（见 instances.cobalt.best）" +
-                            "作为第四解析通道，留空则跳过。视频链接会发给该服务，" +
-                            "请只用可信实例。",
+                        "cobalt 第四通道已内置公共实例，默认启用。" +
+                            "这里可额外填一个自建或社区实例（见 instances.cobalt.best）" +
+                            "叠加竞争，留空则只用内置。视频链接会发给该服务，请只用可信实例。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

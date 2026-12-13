@@ -41,6 +41,13 @@ class ParseException(message: String) : Exception(message)
  */
 object TweetParser {
 
+    /**
+     * 内置公共 cobalt 实例（第四通道默认开启，无需任何配置）。
+     * 实例来源 cobalt.directory，实测支持 X/Twitter 且无鉴权。
+     * 通道只参与并行竞争，实例失效不影响其余通道。
+     */
+    private val DEFAULT_COBALT_BACKENDS = listOf("https://cobaltapi.cjs.nz")
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
@@ -60,7 +67,7 @@ object TweetParser {
      *   兜底通道【并行竞争，任一成功即返回】：
      *     - FxTwitter 公共 API（后端 Elongator 可拿到部分敏感/NSFW 内容）
      *     - VxTwitter 公共 API（NSFW 覆盖与 FxTwitter 互补）
-     *     - cobalt 兼容自定义后端（需在设置里填后端地址，留空则跳过）
+     *     - cobalt 兼容后端（内置公共实例默认启用；设置里可另填自建后端叠加）
      */
     suspend fun parse(tweetUrl: String, cobaltBase: String? = null): ParseResult =
         withContext(Dispatchers.IO) {
@@ -80,8 +87,13 @@ object TweetParser {
                 "fxtwitter" to { parseByFxtwitter(tweetUrl, tweetId) },
                 "vxtwitter" to { parseByVxtwitter(tweetUrl, tweetId) },
             )
+            // 内置 cobalt 公共实例：默认启用
+            DEFAULT_COBALT_BACKENDS.forEach { base ->
+                attempts.add("cobalt" to { parseByCobalt(tweetUrl, base) })
+            }
+            // 设置页自定义 cobalt 后端：额外叠加通道，与内置实例并行竞争
             cobaltBase?.takeIf { it.isNotBlank() }?.let {
-                attempts.add("cobalt" to { parseByCobalt(tweetUrl, it) })
+                attempts.add("cobalt自定义" to { parseByCobalt(tweetUrl, it) })
             }
 
             coroutineScope {
@@ -95,6 +107,7 @@ object TweetParser {
                             deferred.onAwait { i to it }
                         }
                     }
+                    val failedName = pending[idx].first
                     pending.removeAt(idx)
 
                     result.getOrNull()?.let { parsed ->
@@ -102,7 +115,7 @@ object TweetParser {
                         return@coroutineScope parsed
                     }
                     result.exceptionOrNull()?.let {
-                        errors.add("${attempts.getOrNull(idx)?.first ?: "unknown"}: ${it.message}")
+                        errors.add("$failedName: ${it.message}")
                     }
                 }
                 throw ParseException(
