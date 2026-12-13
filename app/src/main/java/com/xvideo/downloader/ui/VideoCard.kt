@@ -18,7 +18,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
@@ -27,7 +28,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -134,19 +134,6 @@ fun VideoCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                // 一键下载全部图片：纯图片推文的下载入口；混合推文并入画质行「全部」按钮，避免双按钮冲突
-                if (result.variants.isEmpty() && result.photos.isNotEmpty()) {
-                    FilledTonalIconButton(
-                        onClick = onDownloadAllPhotos,
-                        modifier = Modifier.size(34.dp),
-                    ) {
-                        Icon(
-                            Icons.Filled.Download,
-                            contentDescription = "下载全部图片",
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
             }
 
             // 推文文本
@@ -161,43 +148,104 @@ fun VideoCard(
                 )
             }
 
-            // 画质 pill + 下载按钮（视频推文；混合推文选画质 = 视频 + 全部图片一起下载）
-            if (result.variants.isNotEmpty()) {
-                val mixed = result.photos.isNotEmpty()
-                Row(
-                    Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val best = result.variants.maxByOrNull { it.bitrate }
-                    val worst = result.variants.minByOrNull { it.bitrate }
-                    best?.let {
-                        QualityPill(qualityLabel(it, result.variants.size > 1), filled = true)
+            // 分辨率选择（左）+ 下载按钮（右）
+            // - 有视频：左侧弹菜单选画质（默认最高），右侧按所选画质下载（混合推文连带全部图片）
+            // - 纯图片：左侧显示张数 pill，右侧一键下载全部原图
+            when {
+                result.variants.isNotEmpty() -> {
+                    val mixed = result.photos.isNotEmpty()
+                    var selected by remember(result) {
+                        mutableStateOf(result.variants.maxByOrNull { it.bitrate }!!)
                     }
-                    if (result.variants.size > 1 && worst != null && worst != best) {
-                        QualityPill(qualityLabel(worst, false), filled = false)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Box {
+                    Row(
+                        Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box {
+                            Surface(
+                                onClick = { menuExpanded = true },
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ) {
+                                Row(
+                                    Modifier.padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        qualityLabel(selected, selected == result.variants.maxByOrNull { it.bitrate } && result.variants.size > 1),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Icon(
+                                        Icons.Filled.ArrowDropDown,
+                                        contentDescription = "选择分辨率",
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                            QualityMenu(
+                                result, selected, menuExpanded,
+                                { menuExpanded = false },
+                                { selected = it; menuExpanded = false },
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
                         Surface(
-                            onClick = { menuExpanded = true },
+                            onClick = {
+                                if (mixed) onDownloadEverything(selected) else onDownload(selected)
+                            },
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(40.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    if (mixed) Icons.AutoMirrored.Filled.PlaylistAdd
-                                    else Icons.Filled.Download,
+                                    Icons.Filled.Download,
                                     contentDescription = if (mixed) "下载全部（视频+图片）" else "下载",
                                     tint = MaterialTheme.colorScheme.onPrimary,
                                     modifier = Modifier.size(22.dp),
                                 )
                             }
                         }
-                        val onSelect: (VideoVariant) -> Unit =
-                            if (mixed) onDownloadEverything else onDownload
-                        QualityMenu(result, menuExpanded, { menuExpanded = false }, onSelect)
+                    }
+                }
+                result.photos.isNotEmpty() -> {
+                    Row(
+                        Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Text(
+                                "原图 · ${result.photos.size} 张",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Surface(
+                            onClick = onDownloadAllPhotos,
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Filled.Download,
+                                    contentDescription = "下载全部图片",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -630,39 +678,21 @@ private fun PhotoGrid(
 }
 
 @Composable
-private fun QualityPill(text: String, filled: Boolean) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = if (filled) MaterialTheme.colorScheme.primaryContainer
-        else MaterialTheme.colorScheme.surfaceContainerHigh,
-    ) {
-        Text(
-            text,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (filled) MaterialTheme.colorScheme.onPrimaryContainer
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-        )
-    }
-}
-
-@Composable
 private fun QualityMenu(
     result: ParseResult,
+    selected: VideoVariant,
     expanded: Boolean,
     onDismiss: () -> Unit,
-    onDownload: (VideoVariant) -> Unit,
+    onSelect: (VideoVariant) -> Unit,
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         Text(
-            "选择画质",
+            "选择分辨率",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
         )
         val best = result.variants.maxByOrNull { it.bitrate }
-        val worst = result.variants.minByOrNull { it.bitrate }
         result.variants.forEach { v ->
             val showMbps = v.bitrate >= 100_000
             DropdownMenuItem(
@@ -674,6 +704,7 @@ private fun QualityMenu(
                         Text(
                             qualityLabel(v, v == best && result.variants.size > 1),
                             style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (v == selected) FontWeight.Bold else FontWeight.Normal,
                             modifier = Modifier.weight(1f),
                         )
                         if (showMbps) {
@@ -685,7 +716,17 @@ private fun QualityMenu(
                         }
                     }
                 },
-                onClick = { onDismiss(); onDownload(v) },
+                leadingIcon = {
+                    if (v == selected) {
+                        Icon(
+                            Icons.Filled.Check,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                },
+                onClick = { onSelect(v) },
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             )
         }
