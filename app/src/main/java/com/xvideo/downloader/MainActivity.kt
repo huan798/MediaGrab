@@ -325,7 +325,7 @@ fun MainScreen(
             var changed = false
             val updated = cards.map { c ->
                 if (c is CardState.Success && c.download?.status is DlStatus.Running) {
-                    val st = VideoDownloader.queryStatus(context, c.download!!.id)
+                    val st = VideoDownloader.queryStatus(context, c.download!!.ids)
                     if (st != c.download.status) {
                         changed = true
                         c.copy(download = c.download.copy(status = st))
@@ -615,6 +615,27 @@ fun MainScreen(
                                             )
                                         ),
                                     )
+                                },
+                                onDownloadAllPhotos = {
+                                    val photos = card.result.photos
+                                    if (photos.isNotEmpty()) {
+                                        val tweetId =
+                                            TweetParser.extractTweetId(card.url) ?: "photo"
+                                        val ids = VideoDownloader.downloadPhotos(
+                                            context, tweetId,
+                                            photos.mapIndexed { i, p -> i to p },
+                                        )
+                                        setCard(
+                                            card.url,
+                                            card.copy(
+                                                download = DownloadUi(
+                                                    ids, "全部图片 ${photos.size} 张",
+                                                    DlStatus.Running(0),
+                                                    location = "Pictures/XVideoDownloader",
+                                                )
+                                            ),
+                                        )
+                                    }
                                 },
                             )
                         }

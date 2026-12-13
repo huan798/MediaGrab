@@ -25,6 +25,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -68,6 +69,7 @@ fun VideoCard(
     onDownload: (VideoVariant) -> Unit,
     modifier: Modifier = Modifier,
     onDownloadPhoto: (PhotoItem, Int) -> Unit = { _, _ -> },
+    onDownloadAllPhotos: () -> Unit = {},
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
@@ -113,7 +115,21 @@ fun VideoCard(
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
+                // 一键下载本推文全部图片（单图推文等于直接下载原图）
+                if (result.photos.isNotEmpty()) {
+                    FilledTonalIconButton(
+                        onClick = onDownloadAllPhotos,
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.Download,
+                            contentDescription = "下载全部图片",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
             }
 
             // 推文文本
@@ -168,7 +184,7 @@ fun VideoCard(
             // 图文混合：视频之外还带静态图
             if (result.variants.isNotEmpty() && result.photos.isNotEmpty()) {
                 Text(
-                    "图片 · ${result.photos.size} 张，点角标下载原图",
+                    "图片 · ${result.photos.size} 张，点角标单张下载，点上方按钮全部下载",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
