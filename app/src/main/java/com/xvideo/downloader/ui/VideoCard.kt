@@ -53,10 +53,12 @@ import coil.compose.AsyncImage
 import com.xvideo.downloader.download.DlStatus
 import com.xvideo.downloader.download.DownloadUi
 import com.xvideo.downloader.parser.ParseResult
+import com.xvideo.downloader.parser.PhotoItem
 import com.xvideo.downloader.parser.VideoVariant
 
 /**
  * 视频卡片：内嵌 ExoPlayer 流式播放 + 曲奇播放键 + 画质 pill + 卡片内下载进度。
+ * 纯图片推文渲染图片网格（每张可独立下载原图）；图文混合推文两者都显示。
  * 懒加载：卡片进入视野才创建播放器，离开视野释放。
  */
 @Composable
@@ -65,6 +67,7 @@ fun VideoCard(
     download: DownloadUi?,
     onDownload: (VideoVariant) -> Unit,
     modifier: Modifier = Modifier,
+    onDownloadPhoto: (PhotoItem, Int) -> Unit = { _, _ -> },
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
@@ -78,7 +81,12 @@ fun VideoCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Column {
-            CoverArea(result, playing) { playing = true }
+            if (result.variants.isEmpty()) {
+                // 纯图片推文：图片网格（无播放器、无画质档位）
+                PhotoGrid(result, compact = false, onDownloadPhoto)
+            } else {
+                CoverArea(result, playing) { playing = true }
+            }
 
             // 作者行
             Row(
@@ -120,39 +128,52 @@ fun VideoCard(
                 )
             }
 
-            // 画质 pill + 下载按钮
-            Row(
-                Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val best = result.variants.maxByOrNull { it.bitrate }
-                val worst = result.variants.minByOrNull { it.bitrate }
-                best?.let {
-                    QualityPill(qualityLabel(it, result.variants.size > 1), filled = true)
-                }
-                if (result.variants.size > 1 && worst != null && worst != best) {
-                    QualityPill(qualityLabel(worst, false), filled = false)
-                }
-                Spacer(Modifier.weight(1f))
-                Box {
-                    Surface(
-                        onClick = { menuExpanded = true },
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.Filled.Download,
-                                contentDescription = "下载",
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
+            // 画质 pill + 下载按钮（仅视频推文）
+            if (result.variants.isNotEmpty()) {
+                Row(
+                    Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val best = result.variants.maxByOrNull { it.bitrate }
+                    val worst = result.variants.minByOrNull { it.bitrate }
+                    best?.let {
+                        QualityPill(qualityLabel(it, result.variants.size > 1), filled = true)
                     }
-                    QualityMenu(result, menuExpanded, { menuExpanded = false }, onDownload)
+                    if (result.variants.size > 1 && worst != null && worst != best) {
+                        QualityPill(qualityLabel(worst, false), filled = false)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Box {
+                        Surface(
+                            onClick = { menuExpanded = true },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Filled.Download,
+                                    contentDescription = "下载",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                        QualityMenu(result, menuExpanded, { menuExpanded = false }, onDownload)
+                    }
                 }
+            }
+
+            // 图文混合：视频之外还带静态图
+            if (result.variants.isNotEmpty() && result.photos.isNotEmpty()) {
+                Text(
+                    "图片 · ${result.photos.size} 张，点角标下载原图",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
+                )
+                PhotoGrid(result, compact = true, onDownloadPhoto)
             }
 
             // 卡片内下载进度 / 完成态
@@ -186,7 +207,7 @@ fun VideoCard(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                "已保存 ${dl.quality} · Movies/XVideoDownloader",
+                                "已保存 ${dl.quality} · ${dl.location}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -282,6 +303,70 @@ private fun CoverArea(result: ParseResult, playing: Boolean, onPlay: () -> Unit)
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PhotoGrid(
+    result: ParseResult,
+    compact: Boolean,
+    onDownloadPhoto: (PhotoItem, Int) -> Unit,
+) {
+    Column(
+        Modifier.padding(
+            start = 16.dp, end = 16.dp,
+            bottom = if (compact) 14.dp else 0.dp,
+            top = if (compact) 0.dp else 0.dp,
+        )
+    ) {
+        result.photos.forEachIndexed { i, photo ->
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+            ) {
+                // 宽高未知时兜底 4:3；比例夹在 [0.55, 2.2] 之间避免超长图占满屏
+                val ratio = if (photo.width > 0 && photo.height > 0) {
+                    (photo.width.toFloat() / photo.height).coerceIn(0.55f, 2.2f)
+                } else 4f / 3f
+                AsyncImage(
+                    photo.url,
+                    contentDescription = "图片 ${i + 1}",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(ratio)
+                        .clip(RoundedCornerShape(14.dp)),
+                    contentScale = ContentScale.Crop,
+                )
+                // 每张图右下角独立下载键
+                Surface(
+                    onClick = { onDownloadPhoto(photo, i) },
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(10.dp)
+                        .size(38.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Filled.Download,
+                            contentDescription = "下载原图 ${i + 1}",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        }
+        if (!compact && result.photos.size > 1) {
+            Text(
+                "共 ${result.photos.size} 张原图",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp, bottom = 12.dp, start = 4.dp),
+            )
         }
     }
 }

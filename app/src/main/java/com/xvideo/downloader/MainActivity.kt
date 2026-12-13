@@ -593,7 +593,26 @@ fun MainScreen(
                                     setCard(
                                         card.url,
                                         card.copy(
-                                            download = DownloadUi(id, variant.quality, DlStatus.Running(0))
+                                            download = DownloadUi(
+                                                id, variant.quality, DlStatus.Running(0),
+                                                location = "Movies/XVideoDownloader",
+                                            )
+                                        ),
+                                    )
+                                },
+                                onDownloadPhoto = { photo, index ->
+                                    val tweetId =
+                                        TweetParser.extractTweetId(card.url) ?: "photo"
+                                    val id = VideoDownloader.downloadPhoto(
+                                        context, tweetId, index, photo
+                                    )
+                                    setCard(
+                                        card.url,
+                                        card.copy(
+                                            download = DownloadUi(
+                                                id, "原图", DlStatus.Running(0),
+                                                location = "Pictures/XVideoDownloader",
+                                            )
                                         ),
                                     )
                                 },
@@ -637,7 +656,7 @@ private fun EmptyState(modifier: Modifier = Modifier) {
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            "支持 X / Twitter 的分享链接\n一次可粘贴多条，自动去重",
+            "支持 X / Twitter 的视频、动图与图片\n一次可粘贴多条，自动去重",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,

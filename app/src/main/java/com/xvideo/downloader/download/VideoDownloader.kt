@@ -4,6 +4,7 @@ import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
+import com.xvideo.downloader.parser.PhotoItem
 import com.xvideo.downloader.parser.VideoVariant
 
 /** 一次下载任务的 UI 状态 */
@@ -11,6 +12,7 @@ data class DownloadUi(
     val id: Long,
     val quality: String,
     val status: DlStatus,
+    val location: String = "Movies/XVideoDownloader",
 )
 
 sealed interface DlStatus {
@@ -37,6 +39,27 @@ object VideoDownloader {
             setDestinationInExternalPublicDir(
                 Environment.DIRECTORY_MOVIES,
                 "XVideoDownloader/X视频_${tweetId}_${variant.quality}.mp4"
+            )
+            setAllowedOverMetered(true)
+            setAllowedOverRoaming(false)
+        }
+        return dm.enqueue(request)
+    }
+
+    /** 下载静态图片（原图），保存到 公共 Pictures/XVideoDownloader/ 目录 */
+    fun downloadPhoto(context: Context, tweetId: String, index: Int, photo: PhotoItem): Long {
+        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val ext = Regex("""\.(jpe?g|png|webp)(\?|$)""", RegexOption.IGNORE_CASE)
+            .find(photo.url)?.groupValues?.get(1)?.lowercase()?.replace("jpeg", "jpg") ?: "jpg"
+        val name = "X图片_${tweetId}_${index + 1}.$ext"
+        val request = DownloadManager.Request(Uri.parse(photo.url)).apply {
+            setTitle(name)
+            setDescription("来自 X 视频下载器")
+            setMimeType("image/$ext")
+            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            setDestinationInExternalPublicDir(
+                Environment.DIRECTORY_PICTURES,
+                "XVideoDownloader/$name"
             )
             setAllowedOverMetered(true)
             setAllowedOverRoaming(false)

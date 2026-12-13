@@ -20,6 +20,13 @@ data class VideoVariant(
     val url: String        // mp4 直链
 )
 
+/** 一张静态图片（已升级为原图直链） */
+data class PhotoItem(
+    val url: String,
+    val width: Int = 0,    // 原始尺寸，用于卡片布局比例；拿不到就为 0
+    val height: Int = 0,
+)
+
 /** 一条推文的解析结果 */
 data class ParseResult(
     val tweetUrl: String,
@@ -28,9 +35,10 @@ data class ParseResult(
     val thumbnailUrl: String?,  // 封面图
     val posterUrl: String?,     // 播放器封面帧
     val durationMs: Long,
-    val variants: List<VideoVariant>
+    val variants: List<VideoVariant>,
+    val photos: List<PhotoItem> = emptyList()
 ) {
-    val isSuccess: Boolean get() = variants.isNotEmpty()
+    val isSuccess: Boolean get() = variants.isNotEmpty() || photos.isNotEmpty()
 }
 
 class ParseException(message: String) : Exception(message)
@@ -59,6 +67,14 @@ object TweetParser {
     fun extractTweetId(text: String): String? {
         val m = TWEET_ID.matcher(text)
         return if (m.find()) m.group(1) else null
+    }
+
+    /** 把 pbs.twimg.com 媒体地址升级为原图（name=orig 拿无压缩原图） */
+    private fun originalPhotoUrl(raw: String): String {
+        val base = raw.substringBefore('?')
+        return if (base.contains("pbs.twimg.com") || base.contains("ton.twimg.com")) {
+            "$base?name=orig"
+        } else raw
     }
 
     /**
@@ -211,6 +227,19 @@ object TweetParser {
             }
         val multi = videoItems.size > 1
 
+        // 静态图片：全部收集，升级原图直链
+        val photoItems = (0 until media.length()).mapNotNull { media.optJSONObject(it) }
+            .filter { it.optString("type") == "photo" }
+            .map { m ->
+                val info = m.optJSONObject("original_info")
+                val sizes = m.optJSONObject("sizes")?.optJSONObject("large")
+                PhotoItem(
+                    url = originalPhotoUrl(m.optString("media_url_https")),
+                    width = info?.optInt("w", 0) ?: sizes?.optInt("w", 0) ?: 0,
+                    height = info?.optInt("h", 0) ?: sizes?.optInt("h", 0) ?: 0,
+                )
+            }
+
         for ((idx, item) in videoItems.withIndex()) {
             val videoInfo = item.optJSONObject("video_info") ?: continue
             val durationMs = videoInfo.optLong("duration_millis", 0L)
@@ -244,11 +273,25 @@ object TweetParser {
                     thumbnailUrl = poster,
                     posterUrl = poster,
                     durationMs = durationMs,
-                    variants = variants
+                    variants = variants,
+                    photos = photoItems
                 )
             }
         }
-        throw ParseException("推文中没有可下载的视频（可能是纯图片或内容受限）")
+        if (photoItems.isNotEmpty()) {
+            // 纯图片推文（或视频档位拿不到但图片可用）
+            return ParseResult(
+                tweetUrl = tweetUrl,
+                title = title,
+                author = author,
+                thumbnailUrl = photoItems.first().url,
+                posterUrl = null,
+                durationMs = 0L,
+                variants = emptyList(),
+                photos = photoItems
+            )
+        }
+        throw ParseException("推文中没有可下载的视频或图片（内容可能受限）")
     }
 
     /**
@@ -273,8 +316,35 @@ object TweetParser {
             )
 
         val videos = media.optJSONArray("videos")
-        if (videos == null || videos.length() == 0) {
-            throw ParseException("推文中没有可下载的视频（可能是纯图片）")
+
+        // 静态图片：photos 数组（带原始宽高）
+        val photoItems = media.optJSONArray("photos")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i ->
+                val p = arr.optJSONObject(i) ?: return@mapNotNull null
+                val u = p.optString("url")
+                if (u.isBlank()) null else PhotoItem(
+                    url = originalPhotoUrl(u),
+                    width = p.optInt("width", 0),
+                    height = p.optInt("height", 0),
+                )
+            }
+        }.orEmpty()
+
+        if ((videos == null || videos.length() == 0)) {
+            if (photoItems.isNotEmpty()) {
+                // 纯图片推文
+                return ParseResult(
+                    tweetUrl = tweetUrl,
+                    title = title,
+                    author = author,
+                    thumbnailUrl = photoItems.first().url,
+                    posterUrl = null,
+                    durationMs = 0L,
+                    variants = emptyList(),
+                    photos = photoItems
+                )
+            }
+            throw ParseException("推文中没有可下载的媒体内容")
         }
 
         val multi = videos.length() > 1
@@ -294,7 +364,7 @@ object TweetParser {
 
         val poster = videos.optJSONObject(0)?.optString("thumbnail_url")?.ifBlank { null }
 
-        if (variants.isEmpty()) throw ParseException("视频直链为空")
+        if (variants.isEmpty() && photoItems.isEmpty()) throw ParseException("视频直链为空")
         return ParseResult(
             tweetUrl = tweetUrl,
             title = title,
@@ -302,7 +372,8 @@ object TweetParser {
             thumbnailUrl = poster,
             posterUrl = poster,
             durationMs = 0L,
-            variants = variants
+            variants = variants,
+            photos = photoItems
         )
     }
 
@@ -327,6 +398,11 @@ object TweetParser {
             .filter { it.optString("url").isNotBlank() && it.optString("type") != "photo" }
         val multi = videoEntries.size > 1
 
+        // 静态图片
+        val photoItems = (0 until media.length()).mapNotNull { media.optJSONObject(it) }
+            .filter { it.optString("type") == "photo" && it.optString("url").isNotBlank() }
+            .map { PhotoItem(originalPhotoUrl(it.optString("url"))) }
+
         val variants = videoEntries.mapIndexed { i, m ->
             val url = m.optString("url")
             val size = m.optJSONObject("size")
@@ -340,8 +416,20 @@ object TweetParser {
         }.sortedByDescending { it.bitrate }
             .distinctBy { it.url }
 
+        if (variants.isEmpty() && photoItems.isNotEmpty()) {
+            return ParseResult(
+                tweetUrl = tweetUrl,
+                title = title,
+                author = author,
+                thumbnailUrl = photoItems.first().url,
+                posterUrl = null,
+                durationMs = 0L,
+                variants = emptyList(),
+                photos = photoItems
+            )
+        }
         if (variants.isEmpty()) {
-            throw ParseException(if (sensitive) "敏感内容未返回视频" else "推文中没有可下载的视频")
+            throw ParseException(if (sensitive) "敏感内容未返回媒体" else "推文中没有可下载的媒体内容")
         }
         return ParseResult(
             tweetUrl = tweetUrl,
@@ -350,7 +438,8 @@ object TweetParser {
             thumbnailUrl = null,
             posterUrl = null,
             durationMs = media.optJSONObject(0)?.optLong("duration_millis", 0L) ?: 0L,
-            variants = variants
+            variants = variants,
+            photos = photoItems
         )
     }
 
@@ -374,19 +463,35 @@ object TweetParser {
         val tweetId = extractTweetId(tweetUrl) ?: "video"
         val author = "推文 $tweetId"
 
+        val IMAGE_EXT = Regex("""\.(jpe?g|png|webp|gif)(\?|$)""", RegexOption.IGNORE_CASE)
+
         return when (root.optString("status")) {
             "tunnel", "redirect", "stream" -> {
                 val url = root.optString("url")
-                if (url.isBlank()) throw ParseException("后端未返回视频地址")
-                ParseResult(
-                    tweetUrl = tweetUrl,
-                    title = author,
-                    author = author,
-                    thumbnailUrl = null,
-                    posterUrl = null,
-                    durationMs = 0L,
-                    variants = listOf(VideoVariant("原画", 999999, url)),
-                )
+                if (url.isBlank()) throw ParseException("后端未返回媒体地址")
+                // 后端返回图片直链时按图片处理（不套视频播放器）
+                if (IMAGE_EXT.containsMatchIn(url)) {
+                    ParseResult(
+                        tweetUrl = tweetUrl,
+                        title = author,
+                        author = author,
+                        thumbnailUrl = null,
+                        posterUrl = null,
+                        durationMs = 0L,
+                        variants = emptyList(),
+                        photos = listOf(PhotoItem(url)),
+                    )
+                } else {
+                    ParseResult(
+                        tweetUrl = tweetUrl,
+                        title = author,
+                        author = author,
+                        thumbnailUrl = null,
+                        posterUrl = null,
+                        durationMs = 0L,
+                        variants = listOf(VideoVariant("原画", 999999, url)),
+                    )
+                }
             }
             "picker" -> {
                 val arr = root.optJSONArray("picker")
@@ -397,7 +502,23 @@ object TweetParser {
                     if (url.isBlank() || item.optString("type") == "photo") return@mapNotNull null
                     VideoVariant("视频${i + 1}", 999999 - i, url)
                 }
-                if (variants.isEmpty()) throw ParseException("后端未返回可下载的视频")
+                val photos = (0 until arr.length()).mapNotNull { i ->
+                    val item = arr.optJSONObject(i) ?: return@mapNotNull null
+                    if (item.optString("type") == "photo") PhotoItem(item.optString("url")) else null
+                }
+                if (variants.isEmpty() && photos.isNotEmpty()) {
+                    return ParseResult(
+                        tweetUrl = tweetUrl,
+                        title = author,
+                        author = author,
+                        thumbnailUrl = null,
+                        posterUrl = null,
+                        durationMs = 0L,
+                        variants = emptyList(),
+                        photos = photos,
+                    )
+                }
+                if (variants.isEmpty()) throw ParseException("后端未返回可下载的媒体")
                 ParseResult(
                     tweetUrl = tweetUrl,
                     title = author,
@@ -406,6 +527,7 @@ object TweetParser {
                     posterUrl = null,
                     durationMs = 0L,
                     variants = variants,
+                    photos = photos,
                 )
             }
             "error" -> throw ParseException(
