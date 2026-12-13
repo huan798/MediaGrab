@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 自适应图标前景：白色 X + 蓝色下载箭头（内容在 66dp 安全区内，画布 108x108） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- X 字形（两道交叉斜杠） -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M36,32 L50,32 L72,62 L58,62 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M72,32 L58,32 L36,62 L50,62 Z" />
+
+    <!-- 下载箭头（品牌蓝） -->
+    <path
+        android:fillColor="#1D9BF0"
+        android:pathData="M49,66 L59,66 L59,74 L64,74 L54,85 L44,74 L49,74 Z" />
+</vector>
