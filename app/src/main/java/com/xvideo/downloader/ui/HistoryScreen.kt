@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.BrokenImage
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.PlayArrow
@@ -203,59 +204,31 @@ fun HistoryScreen(onBack: () -> Unit) {
 
     // ── 清空弹窗：给两种选择 ──
     if (showClearDialog) {
-        AlertDialog(
-            onDismissRequest = { showClearDialog = false },
-            title = { Text("清空下载历史") },
-            text = {
-                Column {
-                    TextButton(
-                        onClick = { showClearDialog = false; doClear(false) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("清除历史", modifier = Modifier.fillMaxWidth()) }
-                    TextButton(
-                        onClick = { showClearDialog = false; doClear(true) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("清除历史和储存", modifier = Modifier.fillMaxWidth()) }
-                    Text(
-                        "「和储存」会同时删除已下载的文件",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showClearDialog = false }) { Text("取消") }
-            },
+        DeleteChoiceDialog(
+            title = "清空下载历史",
+            subtitle = "共 ${entries.size} 条记录，选择清除范围",
+            option1Title = "清除历史",
+            option1Desc = "只删除下载记录",
+            option2Title = "清除历史和储存",
+            option2Desc = "同时删除已下载的文件",
+            onOption1 = { showClearDialog = false; doClear(false) },
+            onOption2 = { showClearDialog = false; doClear(true) },
+            onDismiss = { showClearDialog = false },
         )
     }
 
     // ── 单条删除弹窗 ──
     deletingEntry?.let { entry ->
-        AlertDialog(
-            onDismissRequest = { deletingEntry = null },
-            title = { Text("删除这条记录？") },
-            text = {
-                Column {
-                    TextButton(
-                        onClick = { deletingEntry = null; doRemove(entry, false) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("删除记录", modifier = Modifier.fillMaxWidth()) }
-                    TextButton(
-                        onClick = { deletingEntry = null; doRemove(entry, true) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("删除记录和文件", modifier = Modifier.fillMaxWidth()) }
-                    Text(
-                        "「和文件」会同时删除已下载的文件",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { deletingEntry = null }) { Text("取消") }
-            },
+        DeleteChoiceDialog(
+            title = "删除这条记录",
+            subtitle = entry.title,
+            option1Title = "删除记录",
+            option1Desc = "只删除这条下载记录",
+            option2Title = "删除记录和文件",
+            option2Desc = "同时删除这条记录的文件",
+            onOption1 = { deletingEntry = null; doRemove(entry, false) },
+            onOption2 = { deletingEntry = null; doRemove(entry, true) },
+            onDismiss = { deletingEntry = null },
         )
     }
 
@@ -426,6 +399,144 @@ fun HistoryScreen(onBack: () -> Unit) {
                         onDelete = { deletingEntry = entry },
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * 删除/清空选择弹窗：标题带红色图标徽章，两个选项卡片（图标 + 标题 + 说明），底部取消。
+ * 选项一 = 仅删记录；选项二 = 连文件一起删（红色强调）。
+ */
+@Composable
+private fun DeleteChoiceDialog(
+    title: String,
+    subtitle: String,
+    option1Title: String,
+    option1Desc: String,
+    option2Title: String,
+    option2Desc: String,
+    onOption1: () -> Unit,
+    onOption2: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(24.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.errorContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Outlined.Delete,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        },
+        text = {
+            Column {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(16.dp))
+                DeleteOptionCard(
+                    icon = Icons.Outlined.Delete,
+                    iconDesc = option1Title,
+                    title = option1Title,
+                    desc = option1Desc,
+                    destructive = false,
+                    onClick = onOption1,
+                )
+                Spacer(Modifier.height(10.dp))
+                DeleteOptionCard(
+                    icon = Icons.Filled.DeleteForever,
+                    iconDesc = option2Title,
+                    title = option2Title,
+                    desc = option2Desc,
+                    destructive = true,
+                    onClick = onOption2,
+                )
+                Spacer(Modifier.height(6.dp))
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.align(Alignment.End),
+                ) { Text("取消") }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {},
+    )
+}
+
+/** 弹窗里的单个选项卡片：左侧图标 + 标题与说明，destructive 用红色强调 */
+@Composable
+private fun DeleteOptionCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconDesc: String,
+    title: String,
+    desc: String,
+    destructive: Boolean,
+    onClick: () -> Unit,
+) {
+    val accent = if (destructive) MaterialTheme.colorScheme.error
+    else MaterialTheme.colorScheme.onSurfaceVariant
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                if (destructive) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                else MaterialTheme.colorScheme.surfaceContainerLowest
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (destructive) MaterialTheme.colorScheme.error.copy(alpha = 0.15f)
+                        else MaterialTheme.colorScheme.surfaceContainerHigh
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, iconDesc, tint = accent, modifier = Modifier.size(19.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = if (destructive) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    desc,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
