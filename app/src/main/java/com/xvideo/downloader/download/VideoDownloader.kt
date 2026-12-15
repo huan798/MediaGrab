@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Environment
 import com.xvideo.downloader.parser.PhotoItem
 import com.xvideo.downloader.parser.VideoVariant
+import java.io.File
 
 /**
  * 一次下载任务的 UI 状态。
@@ -38,16 +39,31 @@ sealed interface DlStatus {
  */
 object VideoDownloader {
 
+    /** 与 download() 一致的文件名（历史记录用） */
+    fun videoFileName(tweetId: String, quality: String): String =
+        "X视频_${tweetId}_${quality}.mp4"
+
+    /** 与 downloadPhotos() 一致的图片扩展名 */
+    fun photoExtension(nameOrUrl: String): String =
+        Regex("""\.(jpe?g|png|webp)(\?|$)""", RegexOption.IGNORE_CASE)
+            .find(nameOrUrl)?.groupValues?.get(1)?.lowercase()
+            ?.replace("jpeg", "jpg") ?: "jpg"
+
+    /** 与 downloadPhotos() 一致的图片文件名 */
+    fun photoFileName(tweetId: String, index: Int, url: String): String =
+        "X图片_${tweetId}_${index + 1}.${photoExtension(url)}"
+
     fun download(context: Context, tweetId: String, variant: VideoVariant): Long {
+        val name = videoFileName(tweetId, variant.quality)
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         val request = DownloadManager.Request(Uri.parse(variant.url)).apply {
-            setTitle("X视频_${tweetId}_${variant.quality}.mp4")
+            setTitle(name)
             setDescription("来自 X 视频下载器")
             setMimeType("video/mp4")
             setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             setDestinationInExternalPublicDir(
                 Environment.DIRECTORY_MOVIES,
-                "XVideoDownloader/X视频_${tweetId}_${variant.quality}.mp4"
+                "XVideoDownloader/$name"
             )
             setAllowedOverMetered(true)
             setAllowedOverRoaming(false)
@@ -70,10 +86,8 @@ object VideoDownloader {
     ): List<Long> {
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         return photos.map { (index, photo) ->
-            val ext = Regex("""\.(jpe?g|png|webp)(\?|$)""", RegexOption.IGNORE_CASE)
-                .find(photo.url)?.groupValues?.get(1)?.lowercase()
-                ?.replace("jpeg", "jpg") ?: "jpg"
-            val name = "X图片_${tweetId}_${index + 1}.$ext"
+            val name = photoFileName(tweetId, index, photo.url)
+            val ext = photoExtension(name)
             val request = DownloadManager.Request(Uri.parse(photo.url)).apply {
                 setTitle(name)
                 setDescription("来自 X 视频下载器")
@@ -88,6 +102,48 @@ object VideoDownloader {
             }
             dm.enqueue(request)
         }
+    }
+
+    /** 历史记录中某个文件在本地的实际位置；文件不存在（已被删除）返回 null */
+    fun localFile(file: HistoryFile): File? {
+        val dirType = if (file.dir.startsWith("Movies")) Environment.DIRECTORY_MOVIES
+        else Environment.DIRECTORY_PICTURES
+        val f = File(
+            Environment.getExternalStoragePublicDirectory(dirType),
+            "XVideoDownloader/${file.name}"
+        )
+        return if (f.exists() && f.length() > 0) f else null
+    }
+
+    /** 删除历史记录对应的本地文件，返回成功删除的数量 */
+    fun deleteFiles(files: List<HistoryFile>): Int = files.count { hf ->
+        val dirType = if (hf.dir.startsWith("Movies")) Environment.DIRECTORY_MOVIES
+        else Environment.DIRECTORY_PICTURES
+        runCatching {
+            File(
+                Environment.getExternalStoragePublicDirectory(dirType),
+                "XVideoDownloader/${hf.name}"
+            ).delete()
+        }.getOrDefault(false)
+    }
+
+    /** 重新下载：按历史记录里的直链与原名原目录重新入队 */
+    fun redownload(context: Context, url: String, name: String, dir: String): Long {
+        val dirType = if (dir.startsWith("Movies")) Environment.DIRECTORY_MOVIES
+        else Environment.DIRECTORY_PICTURES
+        val mime = if (dirType == Environment.DIRECTORY_MOVIES) "video/mp4"
+        else "image/${photoExtension(name)}"
+        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val request = DownloadManager.Request(Uri.parse(url)).apply {
+            setTitle(name)
+            setDescription("来自 X 视频下载器")
+            setMimeType(mime)
+            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            setDestinationInExternalPublicDir(dirType, "XVideoDownloader/$name")
+            setAllowedOverMetered(true)
+            setAllowedOverRoaming(false)
+        }
+        return dm.enqueue(request)
     }
 
     /** 查询单个下载任务状态（进度 0-100 / 完成 / 失败） */

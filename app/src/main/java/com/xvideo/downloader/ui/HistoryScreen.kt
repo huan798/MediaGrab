@@ -1,10 +1,13 @@
 package com.xvideo.downloader.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,10 +21,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.BrokenImage
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -31,9 +38,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,16 +54,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
 import com.xvideo.downloader.download.DlStatus
 import com.xvideo.downloader.download.DownloadHistory
 import com.xvideo.downloader.download.HistoryEntry
 import com.xvideo.downloader.download.VideoDownloader
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -61,13 +83,76 @@ import java.util.Locale
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(onBack: () -> Unit) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     var entries by remember { mutableStateOf<List<HistoryEntry>>(emptyList()) }
     var loaded by remember { mutableStateOf(false) }
-    var showClearDialog by remember { mutableStateOf(false) }
     // 每组任务 id 对应的实时状态（DownloadManager 任务完成后记录仍在，可查）
     var statuses by remember { mutableStateOf<Map<List<Long>, DlStatus>>(emptyMap()) }
+
+    var showClearDialog by remember { mutableStateOf(false) }
+    var deletingEntry by remember { mutableStateOf<HistoryEntry?>(null) }
+    var redownloadEntry by remember { mutableStateOf<HistoryEntry?>(null) }
+    // 正在播放（视频，含本地文件）/ 预览（图片）
+    var playingEntry by remember { mutableStateOf<Pair<HistoryEntry, File>?>(null) }
+    var previewEntry by remember { mutableStateOf<Pair<HistoryEntry, File>?>(null) }
+
+    fun notify(msg: String) {
+        scope.launch { snackbarHostState.showSnackbar(msg) }
+    }
+
+    /** 点击某条记录：文件在 → 视频/图片全屏查看；文件被删 → 弹「重新下载」确认 */
+    fun openEntry(entry: HistoryEntry) {
+        val primary = entry.files.firstOrNull()
+        if (primary == null) {
+            notify("旧版本记录，无文件信息")
+            return
+        }
+        val local = VideoDownloader.localFile(primary)
+        if (local == null) {
+            if (entry.mediaUrl.isNotBlank()) {
+                redownloadEntry = entry
+            } else {
+                notify("文件已删除，且旧记录无下载信息")
+            }
+            return
+        }
+        if (entry.kind == "photo") previewEntry = entry to local
+        else playingEntry = entry to local
+    }
+
+    fun doClear(alsoFiles: Boolean) {
+        scope.launch {
+            var deleted = 0
+            if (alsoFiles) entries.forEach { deleted += VideoDownloader.deleteFiles(it.files) }
+            DownloadHistory.clear(context)
+            entries = emptyList()
+            statuses = emptyMap()
+            notify(if (alsoFiles) "已清除记录，删除 $deleted 个文件" else "已清除历史")
+        }
+    }
+
+    fun doRemove(entry: HistoryEntry, alsoFiles: Boolean) {
+        scope.launch {
+            var deleted = 0
+            if (alsoFiles) deleted = VideoDownloader.deleteFiles(entry.files)
+            DownloadHistory.remove(context, entry)
+            entries = DownloadHistory.list(context)
+            notify(if (alsoFiles) "已删除记录与 $deleted 个文件" else "已删除记录")
+        }
+    }
+
+    fun doRedownload(entry: HistoryEntry) {
+        scope.launch {
+            val file = entry.files.firstOrNull()
+            if (file == null || entry.mediaUrl.isBlank()) return@launch
+            val id = VideoDownloader.redownload(context, entry.mediaUrl, file.name, file.dir)
+            DownloadHistory.updateIds(context, entry, listOf(id))
+            entries = DownloadHistory.list(context)
+            notify("已重新开始下载")
+        }
+    }
 
     LaunchedEffect(Unit) {
         entries = DownloadHistory.list(context)
@@ -83,28 +168,156 @@ fun HistoryScreen(onBack: () -> Unit) {
         }
     }
 
+    // ── 清空弹窗：给两种选择 ──
     if (showClearDialog) {
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
             title = { Text("清空下载历史") },
-            text = { Text("仅清除 App 内的历史记录，已下载的文件仍保留在手机里。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    showClearDialog = false
-                    scope.launch {
-                        DownloadHistory.clear(context)
-                        entries = emptyList()
-                        statuses = emptyMap()
-                    }
-                }) { Text("清空") }
+            text = {
+                Column {
+                    TextButton(
+                        onClick = { showClearDialog = false; doClear(false) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("清除历史", modifier = Modifier.fillMaxWidth()) }
+                    TextButton(
+                        onClick = { showClearDialog = false; doClear(true) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("清除历史和储存", modifier = Modifier.fillMaxWidth()) }
+                    Text(
+                        "「和储存」会同时删除已下载的文件",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             },
+            confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { showClearDialog = false }) { Text("取消") }
             },
         )
     }
 
+    // ── 单条删除弹窗 ──
+    deletingEntry?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { deletingEntry = null },
+            title = { Text("删除这条记录？") },
+            text = {
+                Column {
+                    TextButton(
+                        onClick = { deletingEntry = null; doRemove(entry, false) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("删除记录", modifier = Modifier.fillMaxWidth()) }
+                    TextButton(
+                        onClick = { deletingEntry = null; doRemove(entry, true) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("删除记录和文件", modifier = Modifier.fillMaxWidth()) }
+                    Text(
+                        "「和文件」会同时删除已下载的文件",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { deletingEntry = null }) { Text("取消") }
+            },
+        )
+    }
+
+    // ── 文件已被删除：提示重新下载 ──
+    redownloadEntry?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { redownloadEntry = null },
+            title = { Text("文件已被删除") },
+            text = { Text("本地文件已不存在，是否重新下载？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    redownloadEntry = null
+                    doRedownload(entry)
+                }) { Text("重新下载") }
+            },
+            dismissButton = {
+                TextButton(onClick = { redownloadEntry = null }) { Text("取消") }
+            },
+        )
+    }
+
+    // ── 视频全屏播放（本地文件，退出即释放） ──
+    playingEntry?.let { (entry, file) ->
+        Dialog(
+            onDismissRequest = { playingEntry = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            val player = remember(entry.time) {
+                ExoPlayer.Builder(context).build().apply {
+                    setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(file)))
+                    prepare()
+                    playWhenReady = true
+                }
+            }
+            DisposableEffect(Unit) { onDispose { player.release() } }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            this.player = player
+                            useController = true
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                IconButton(
+                    onClick = { playingEntry = null },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp)
+                        .padding(top = 28.dp),
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = "关闭", tint = Color.White)
+                }
+            }
+        }
+    }
+
+    // ── 图片全屏预览（本地原图） ──
+    previewEntry?.let { (entry, file) ->
+        Dialog(
+            onDismissRequest = { previewEntry = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.95f))
+                    .clickable { previewEntry = null },
+            ) {
+                AsyncImage(
+                    model = file,
+                    contentDescription = "图片预览",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit,
+                )
+                IconButton(
+                    onClick = { previewEntry = null },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp)
+                        .padding(top = 28.dp),
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = "关闭", tint = Color.White)
+                }
+            }
+        }
+    }
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             Row(
                 Modifier
@@ -166,13 +379,18 @@ fun HistoryScreen(onBack: () -> Unit) {
         } else {
             LazyColumn(
                 contentPadding = innerPadding,
-                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 16.dp),
             ) {
                 items(entries, key = { "${it.time}_${it.ids.firstOrNull()}" }) { entry ->
-                    HistoryRow(entry, statuses[entry.ids])
+                    HistoryRow(
+                        entry = entry,
+                        status = statuses[entry.ids],
+                        onOpen = { openEntry(entry) },
+                        onDelete = { deletingEntry = entry },
+                    )
                 }
             }
         }
@@ -180,10 +398,22 @@ fun HistoryScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun HistoryRow(entry: HistoryEntry, status: DlStatus?) {
+private fun HistoryRow(
+    entry: HistoryEntry,
+    status: DlStatus?,
+    onOpen: () -> Unit,
+    onDelete: () -> Unit,
+) {
     val timeText = remember(entry.time) {
         SimpleDateFormat("MM月dd日 HH:mm", Locale.CHINA).format(Date(entry.time))
     }
+    // 主文件是否还在本地（决定点击行为与角标）；启动下载瞬间文件尚未落盘，按任务状态放宽判断
+    val primaryFile = remember(entry.time, entry.title) {
+        entry.files.firstOrNull()?.let { VideoDownloader.localFile(it) }
+    }
+    val missing = entry.files.isNotEmpty() && primaryFile == null &&
+        (status == null || status is DlStatus.Done || status is DlStatus.Error)
+
     Card(
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(
@@ -191,43 +421,56 @@ private fun HistoryRow(entry: HistoryEntry, status: DlStatus?) {
         ),
     ) {
         Row(
-            Modifier.padding(14.dp),
+            Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // 方形媒体卡片：封面帧/图片缩略图，视频带播放键；点击放大播放或弹重下确认
             Box(
                 Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    .size(72.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .clickable(onClick = onOpen),
                 contentAlignment = Alignment.Center,
             ) {
-                when (status) {
-                    is DlStatus.Running -> CircularProgressIndicator(
-                        Modifier.size(20.dp),
-                        strokeWidth = 2.5.dp,
+                if (entry.thumbUrl.isNotBlank() && !missing) {
+                    AsyncImage(
+                        entry.thumbUrl,
+                        contentDescription = "媒体缩略图，点击查看",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
                     )
-                    DlStatus.Done -> Icon(
-                        Icons.Filled.CheckCircle,
-                        contentDescription = "已完成",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    DlStatus.Error -> Icon(
-                        Icons.Filled.ErrorOutline,
-                        contentDescription = "失败",
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    else -> Icon(
-                        Icons.Filled.Download,
+                    if (entry.kind != "photo") {
+                        Box(
+                            Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.55f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                } else {
+                    Icon(
+                        if (missing) Icons.Filled.BrokenImage else Icons.Filled.Download,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(26.dp),
                     )
                 }
             }
             Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
+            Column(
+                Modifier
+                    .weight(1f)
+                    .clickable(onClick = onOpen),
+            ) {
                 Text(
                     entry.title,
                     style = MaterialTheme.typography.titleSmall,
@@ -247,11 +490,23 @@ private fun HistoryRow(entry: HistoryEntry, status: DlStatus?) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    "保存于 ${entry.location}",
+                    when {
+                        missing -> "文件已删除 · 保存于 ${entry.location}"
+                        else -> "保存于 ${entry.location}"
+                    },
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (missing) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                )
+            }
+            // 单条删除（与顶部垃圾桶同功能，仅针对本条）
+            IconButton(onClick = onDelete) {
+                Icon(
+                    Icons.Outlined.Delete,
+                    contentDescription = "删除这条记录",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }

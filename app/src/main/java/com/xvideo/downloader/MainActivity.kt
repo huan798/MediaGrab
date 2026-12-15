@@ -93,6 +93,7 @@ import com.xvideo.downloader.download.DlStatus
 import com.xvideo.downloader.download.DownloadHistory
 import com.xvideo.downloader.download.DownloadUi
 import com.xvideo.downloader.download.HistoryEntry
+import com.xvideo.downloader.download.HistoryFile
 import com.xvideo.downloader.download.VideoDownloader
 import com.xvideo.downloader.parser.TweetParser
 import com.xvideo.downloader.ui.BlobShape
@@ -280,16 +281,8 @@ fun MainScreen(
     }
 
     // 发起下载后写入历史记录（新记录排最前，最多保留 100 条）
-    fun recordHistory(ids: List<Long>, title: String, quality: String, location: String) {
-        scope.launch {
-            DownloadHistory.add(
-                context,
-                HistoryEntry(
-                    ids = ids, title = title, quality = quality,
-                    time = System.currentTimeMillis(), location = location,
-                ),
-            )
-        }
+    fun recordHistory(entry: HistoryEntry) {
+        scope.launch { DownloadHistory.add(context, entry) }
     }
 
     // 剪贴板自动识别：发现未解析过的新 X 链接 → 直接自动解析。
@@ -600,8 +593,22 @@ fun MainScreen(
                                         TweetParser.extractTweetId(card.url) ?: "video"
                                     val id = VideoDownloader.download(context, tweetId, variant)
                                     recordHistory(
-                                        listOf(id), urlLabel(card.url), variant.quality,
-                                        "Movies/XVideoDownloader",
+                                        HistoryEntry(
+                                            ids = listOf(id),
+                                            title = urlLabel(card.url),
+                                            quality = variant.quality,
+                                            time = System.currentTimeMillis(),
+                                            location = "Movies/XVideoDownloader",
+                                            kind = "video",
+                                            mediaUrl = variant.url,
+                                            thumbUrl = card.result.posterUrl.orEmpty(),
+                                            files = listOf(
+                                                HistoryFile(
+                                                    VideoDownloader.videoFileName(tweetId, variant.quality),
+                                                    "Movies/XVideoDownloader",
+                                                )
+                                            ),
+                                        )
                                     )
                                     setCard(
                                         card.url,
@@ -624,9 +631,28 @@ fun MainScreen(
                                         card.result.photos.mapIndexed { i, p -> i to p },
                                     )
                                     recordHistory(
-                                        listOf(videoId) + photoIds, urlLabel(card.url),
-                                        "${variant.quality} + 图片",
-                                        "Movies 与 Pictures/XVideoDownloader",
+                                        HistoryEntry(
+                                            ids = listOf(videoId) + photoIds,
+                                            title = urlLabel(card.url),
+                                            quality = "${variant.quality} + 图片",
+                                            time = System.currentTimeMillis(),
+                                            location = "Movies 与 Pictures/XVideoDownloader",
+                                            kind = "mixed",
+                                            mediaUrl = variant.url,
+                                            thumbUrl = card.result.posterUrl
+                                                ?: card.result.photos.firstOrNull()?.url.orEmpty(),
+                                            files = listOf(
+                                                HistoryFile(
+                                                    VideoDownloader.videoFileName(tweetId, variant.quality),
+                                                    "Movies/XVideoDownloader",
+                                                )
+                                            ) + card.result.photos.mapIndexed { i, p ->
+                                                HistoryFile(
+                                                    VideoDownloader.photoFileName(tweetId, i, p.url),
+                                                    "Pictures/XVideoDownloader",
+                                                )
+                                            },
+                                        )
                                     )
                                     setCard(
                                         card.url,
@@ -646,9 +672,22 @@ fun MainScreen(
                                         context, tweetId, index, photo
                                     )
                                     recordHistory(
-                                        listOf(id), urlLabel(card.url),
-                                        "原图 · 第 ${index + 1} 张",
-                                        "Pictures/XVideoDownloader",
+                                        HistoryEntry(
+                                            ids = listOf(id),
+                                            title = urlLabel(card.url),
+                                            quality = "原图 · 第 ${index + 1} 张",
+                                            time = System.currentTimeMillis(),
+                                            location = "Pictures/XVideoDownloader",
+                                            kind = "photo",
+                                            mediaUrl = photo.url,
+                                            thumbUrl = photo.url,
+                                            files = listOf(
+                                                HistoryFile(
+                                                    VideoDownloader.photoFileName(tweetId, index, photo.url),
+                                                    "Pictures/XVideoDownloader",
+                                                )
+                                            ),
+                                        )
                                     )
                                     setCard(
                                         card.url,
@@ -670,9 +709,22 @@ fun MainScreen(
                                             photos.mapIndexed { i, p -> i to p },
                                         )
                                         recordHistory(
-                                            ids, urlLabel(card.url),
-                                            "全部图片 ${photos.size} 张",
-                                            "Pictures/XVideoDownloader",
+                                            HistoryEntry(
+                                                ids = ids,
+                                                title = urlLabel(card.url),
+                                                quality = "全部图片 ${photos.size} 张",
+                                                time = System.currentTimeMillis(),
+                                                location = "Pictures/XVideoDownloader",
+                                                kind = "photo",
+                                                mediaUrl = photos.first().url,
+                                                thumbUrl = photos.first().url,
+                                                files = photos.mapIndexed { i, p ->
+                                                    HistoryFile(
+                                                        VideoDownloader.photoFileName(tweetId, i, p.url),
+                                                        "Pictures/XVideoDownloader",
+                                                    )
+                                                },
+                                            )
                                         )
                                         setCard(
                                             card.url,
