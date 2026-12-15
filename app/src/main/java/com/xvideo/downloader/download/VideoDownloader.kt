@@ -39,10 +39,27 @@ sealed interface DlStatus {
  */
 object VideoDownloader {
 
-    /** 与 download() 一致的文件名（历史记录用）。douyin=true 时用「抖音视频_」前缀，同一保存目录 */
-    fun videoFileName(mediaId: String, quality: String, douyin: Boolean = false): String =
-        if (douyin) "抖音视频_${mediaId}_${quality}.mp4"
-        else "X视频_${mediaId}_${quality}.mp4"
+    /**
+     * 文件名净化：去除文件系统非法字符与 URI 特殊字符（# 会被 DownloadManager
+     * 当成 fragment 截断路径，% 会干扰百分号编码）、压缩空白、限长；
+     * 净化后为空回退 fallback（作品 ID）。
+     */
+    fun sanitizeFileName(raw: String, fallback: String, maxLen: Int = 40): String =
+        raw
+            .replace(Regex("[\\\\/:*?\"<>|\\r\\n\\t#%]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .trimEnd('.')
+            .take(maxLen)
+            .trim()
+            .ifEmpty { fallback }
+
+    /** 与 download() 一致的文件名（历史记录用）：平台_标题_画质。douyin=true 时用「抖音」前缀 */
+    fun videoFileName(title: String, mediaId: String, quality: String, douyin: Boolean = false): String {
+        val base = sanitizeFileName(title, mediaId)
+        return if (douyin) "抖音_${base}_${quality}.mp4"
+        else "X_${base}_${quality}.mp4"
+    }
 
     /** 与 downloadPhotos() 一致的图片扩展名 */
     fun photoExtension(nameOrUrl: String): String =
@@ -50,10 +67,12 @@ object VideoDownloader {
             .find(nameOrUrl)?.groupValues?.get(1)?.lowercase()
             ?.replace("jpeg", "jpg") ?: "jpg"
 
-    /** 与 downloadPhotos() 一致的图片文件名 */
-    fun photoFileName(mediaId: String, index: Int, url: String, douyin: Boolean = false): String =
-        if (douyin) "抖音图片_${mediaId}_${index + 1}.${photoExtension(url)}"
-        else "X图片_${mediaId}_${index + 1}.${photoExtension(url)}"
+    /** 与 downloadPhotos() 一致的图片文件名：平台_标题_序号 */
+    fun photoFileName(title: String, mediaId: String, index: Int, url: String, douyin: Boolean = false): String {
+        val base = sanitizeFileName(title, mediaId)
+        return if (douyin) "抖音_${base}_${index + 1}.${photoExtension(url)}"
+        else "X_${base}_${index + 1}.${photoExtension(url)}"
+    }
 
     /** 抖音 CDN 需要移动 UA + Referer，否则部分直链会 403 */
     private fun DownloadManager.Request.applyDouyinHeaders() {
@@ -61,8 +80,11 @@ object VideoDownloader {
         addRequestHeader("Referer", "https://www.douyin.com/")
     }
 
-    fun download(context: Context, mediaId: String, variant: VideoVariant, douyin: Boolean = false): Long {
-        val name = videoFileName(mediaId, variant.quality, douyin)
+    fun download(
+        context: Context, mediaId: String, variant: VideoVariant,
+        douyin: Boolean = false, title: String = "",
+    ): Long {
+        val name = videoFileName(title, mediaId, variant.quality, douyin)
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         val request = DownloadManager.Request(Uri.parse(variant.url)).apply {
             setTitle(name)
@@ -83,9 +105,9 @@ object VideoDownloader {
     /** 下载单张静态图片（原图），保存到 公共 Pictures/XVideoDownloader/ 目录 */
     fun downloadPhoto(
         context: Context, mediaId: String, index: Int, photo: PhotoItem,
-        douyin: Boolean = false,
+        douyin: Boolean = false, title: String = "",
     ): Long =
-        downloadPhotos(context, mediaId, listOf(index to photo), douyin).first()
+        downloadPhotos(context, mediaId, listOf(index to photo), douyin, title).first()
 
     /**
      * 批量下载一组静态图片（一键下载原图全部）。
@@ -96,10 +118,11 @@ object VideoDownloader {
         mediaId: String,
         photos: List<Pair<Int, PhotoItem>>,
         douyin: Boolean = false,
+        title: String = "",
     ): List<Long> {
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         return photos.map { (index, photo) ->
-            val name = photoFileName(mediaId, index, photo.url, douyin)
+            val name = photoFileName(title, mediaId, index, photo.url, douyin)
             val ext = photoExtension(name)
             val request = DownloadManager.Request(Uri.parse(photo.url)).apply {
                 setTitle(name)

@@ -167,6 +167,13 @@ class DouyinWebEngine {
     private var pendingCb: ((String) -> Unit)? = null
     private var capturedDetailUrl: String? = null
     private var pendingSharePageUrl: String? = null
+    /** 短链接重定向最终落地页（douyin.com/note|video/<id>），供桌面版重试直接使用 */
+    private var resolvedPageUrl: String? = null
+    /**
+     * 移动分享页的解析结果备份。移动 reflow 接口会把实况照片/动图的视频字段剥掉，
+     * 检测到「纯图文无视频」时用桌面版页面重试；桌面版失败则回退此结果。
+     */
+    private var mobileFallbackInfo: String? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     fun parse(context: Context, link: String, onResult: (String) -> Unit) {
@@ -177,6 +184,8 @@ class DouyinWebEngine {
             }
             pendingCb = onResult
             pendingSharePageUrl = null
+            resolvedPageUrl = null
+            mobileFallbackInfo = null
             Thread {
                 // 先解析出视频 ID：短链接跟随重定向，完整链接直接提取
                 val videoId = resolveVideoId(link)
@@ -239,6 +248,7 @@ class DouyinWebEngine {
                     }
                     // 非重定向（200 页面）：读取 HTML 尝试提取视频 ID
                     if (code == 200) {
+                        resolvedPageUrl = current
                         val body = readBody(conn)
                         conn.disconnect()
                         Log.i(TAG, "短链接返回 200 页面, HTML 长度: ${body?.length ?: -1}")
@@ -325,6 +335,7 @@ class DouyinWebEngine {
         videoId: String,
         onResult: (String) -> Unit,
         attempt: Int,
+        desktop: Boolean = false,
     ) {
         val mainHandler = Handler(Looper.getMainLooper())
         var wv: WebView? = null
@@ -343,12 +354,24 @@ class DouyinWebEngine {
             wv = null
         }
 
+        /** 桌面版失败时回退移动分享页结果；两者都无结果才算失败 */
+        fun finishWithFallback() {
+            val fallback = mobileFallbackInfo
+            cleanup()
+            if (fallback != null) {
+                Log.i(TAG, "桌面版解析未获取到动图数据，回退移动分享页结果")
+                finish(fallback)
+            } else {
+                fail("解析失败：页面无响应，请检查网络后重试")
+            }
+        }
+
         wv = WebView(context.applicationContext).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
             settings.loadsImagesAutomatically = true
-            settings.userAgentString = MOBILE_UA
+            settings.userAgentString = if (desktop) DESKTOP_UA else MOBILE_UA
             settings.cacheMode = WebSettings.LOAD_NO_CACHE
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -399,10 +422,14 @@ class DouyinWebEngine {
             ): Boolean {
                 Log.e(TAG, "onRenderProcessGone: $detail")
                 if (!active.get() || !attemptAlive) return true
+                if (desktop && mobileFallbackInfo != null) {
+                    finishWithFallback()
+                    return true
+                }
                 if (attempt < MAX_ATTEMPTS) {
                     Handler(Looper.getMainLooper()).post {
                         cleanup()
-                        parseAttempt(context, videoId, onResult, attempt + 1)
+                        parseAttempt(context, videoId, onResult, attempt + 1, desktop)
                     }
                     return true
                 }
@@ -412,16 +439,37 @@ class DouyinWebEngine {
         }
 
         // 轮询等待页面渲染，提取视频数据（页面自身请求成功渲染，数据在 DOM/JS 状态中）
-        pollExtract(wv, 0) { parsed ->
+        pollExtract(wv, 0, desktop) { parsed ->
             if (!attemptAlive || !active.get()) return@pollExtract
             cleanup()
-            handleExtracted(parsed)
+            val info = infoFromParsed(parsed)
+            if (info != null && !desktop && mobileFallbackInfo == null && isImageOnly(info)) {
+                // 移动 reflow 数据剥离了实况/动图的视频字段 → 用桌面版页面重试
+                mobileFallbackInfo = info.toString()
+                Log.i(TAG, "图文作品未提取到动图视频，改用桌面版页面重试")
+                parseAttempt(context, videoId, onResult, 0, desktop = true)
+                return@pollExtract
+            }
+            if (info != null) {
+                finishWithQualityProbe(info)
+            } else {
+                fail("解析失败：页面渲染完成但未提取到视频数据")
+            }
         }
 
         // 兜底超时：附上页面诊断信息帮助定位
-        val timeoutMs = if (attempt == 0) 90000L else 80000L
+        val timeoutMs = when {
+            desktop -> 45000L
+            attempt == 0 -> 90000L
+            else -> 80000L
+        }
         timeoutTask = Runnable {
             if (!active.get() || !attemptAlive) return@Runnable
+            if (desktop) {
+                Log.w(TAG, "桌面版页面超时（可能被登录墙拦截），回退移动分享页结果")
+                finishWithFallback()
+                return@Runnable
+            }
             val url = capturedDetailUrl
             if (url != null) {
                 cleanup()
@@ -457,41 +505,61 @@ class DouyinWebEngine {
         }
         mainHandler.postDelayed(timeoutTask!!, timeoutMs)
 
-        // 移动分享页会由抖音自身的 sec-sdk 为新版 iteminfo 接口生成签名。
-        val sharePage = pendingSharePageUrl
-            ?.takeIf { it.startsWith("https://www.iesdouyin.com/share/") }
-            ?: "https://www.iesdouyin.com/share/video/$videoId/"
-        wv!!.loadUrl(sharePage)
+        // 移动分享页会由抖音自身的 sec-sdk 为新版 iteminfo 接口生成签名；
+        // 桌面版页面则由 web 前端为 /aweme/v1/web/aweme/detail/ 生成签名（其图集带实况视频字段）。
+        val startUrl = if (desktop) {
+            resolvedPageUrl?.takeIf { it.contains("douyin.com/note/") || it.contains("douyin.com/slides/") || it.contains("douyin.com/video/") }
+                ?: "https://www.douyin.com/video/$videoId"
+        } else {
+            pendingSharePageUrl
+                ?.takeIf { it.startsWith("https://www.iesdouyin.com/share/") }
+                ?: "https://www.iesdouyin.com/share/video/$videoId/"
+        }
+        wv!!.loadUrl(startUrl)
     }
 
     /** 轮询提取页面渲染出的视频数据（最多 ~90s，500ms 间隔；覆盖整个超时周期） */
-    private fun pollExtract(wv: WebView?, tick: Int, onExtracted: (JSONObject) -> Unit) {
+    private fun pollExtract(
+        wv: WebView?,
+        tick: Int,
+        desktop: Boolean = false,
+        onExtracted: (JSONObject) -> Unit,
+    ) {
         if (!active.get()) return
         if (tick > 180) return
         wv?.evaluateJavascript(JS_EXTRACT) { raw ->
             if (!active.get()) return@evaluateJavascript
             if (raw == "null" || raw.isNullOrBlank()) {
-                Handler(Looper.getMainLooper()).postDelayed({ pollExtract(wv, tick + 1, onExtracted) }, 500)
+                Handler(Looper.getMainLooper()).postDelayed({ pollExtract(wv, tick + 1, desktop, onExtracted) }, 500)
                 return@evaluateJavascript
             }
             val parsed = try {
                 JSONObject(raw)
             } catch (_: Exception) {
-                Handler(Looper.getMainLooper()).postDelayed({ pollExtract(wv, tick + 1, onExtracted) }, 500)
+                Handler(Looper.getMainLooper()).postDelayed({ pollExtract(wv, tick + 1, desktop, onExtracted) }, 500)
                 return@evaluateJavascript
             }
             val videoSrc = parsed.optString("videoSrc", "")
             val hasDetail = parsed.has("detailJson") && !parsed.isNull("detailJson")
-            if (!videoSrc.isNullOrEmpty() || hasDetail) {
+            // 占位宣传视频（douyinstatic.com/uuu_*.mp4）不能当作作品地址
+            val contentVideos = parsed.optJSONArray("videoList")?.let { vl ->
+                (0 until vl.length()).mapNotNull { vl.optString(it).takeIf { s -> s.startsWith("http") } }
+                    .filter { !it.contains("douyinstatic.com") }
+            } ?: emptyList()
+            // 桌面模式：完整 aweme_detail 或页面渲染出的实况视频元素均可；
+            // 移动分享页：detail 或页面主播放器地址
+            val accept = hasDetail || contentVideos.isNotEmpty() ||
+                (videoSrc.isNotEmpty() && !videoSrc.contains("douyinstatic.com"))
+            if (accept) {
                 onExtracted(parsed)
             } else {
-                Handler(Looper.getMainLooper()).postDelayed({ pollExtract(wv, tick + 1, onExtracted) }, 500)
+                Handler(Looper.getMainLooper()).postDelayed({ pollExtract(wv, tick + 1, desktop, onExtracted) }, 500)
             }
         }
     }
 
-    /** 处理从页面提取的数据：优先完整 detail JSON，其次 video 元素地址 */
-    private fun handleExtracted(parsed: JSONObject) {
+    /** 从页面提取数据构建输出 JSON；提取不到返回 null */
+    private fun infoFromParsed(parsed: JSONObject): JSONObject? {
         val detailJson = parsed.optString("detailJson", "")
         if (detailJson.isNotEmpty()) {
             try {
@@ -499,48 +567,65 @@ class DouyinWebEngine {
                 val root = JSONObject(detailJson)
                 val detail = root.optJSONObject("aweme_detail") ?: root
                 Log.i(TAG, "从页面状态提取到 aweme_detail")
-                finishWithQualityProbe(buildInfo(detail))
-                return
+                return buildInfo(detail)
             } catch (_: Exception) {}
         }
-        // 兜底：video 元素地址（无水印）+ 页面标题
+        // 兜底：页面渲染的 video 元素地址（无水印）+ 页面标题。
+        // 桌面版实况/动图页面会把动图视频渲染成 video 元素，可能有多个（多实况图集）
         val videoSrc = parsed.optString("videoSrc", "")
-        if (videoSrc.isNotEmpty()) {
-            Log.i(TAG, "从 video 元素提取到地址: ${videoSrc.take(80)}")
-            val cleanUrl = videoSrc.replace("playwm", "play")
-            val resolution = resolutionOfUrl(cleanUrl)
-            val qualityLabel = if (resolution > 0) "${resolution}p" else "当前画质"
-            val fallbackQualities = JSONArray().put(
-                JSONObject().put("label", qualityLabel).put("url", cleanUrl),
-            )
-            finishWithQualityProbe(
-                JSONObject().apply {
-                    put("videoId", "")
-                    put("title", parsed.optString("title", "抖音视频"))
-                    put("author", parsed.optString("author", ""))
-                    put("durationSec", 0)
-                    put("coverUrl", parsed.optString("coverUrl", "").ifEmpty { JSONObject.NULL })
-                    put("playUrl", cleanUrl)
-                    put("qualities", fallbackQualities)
-                    put(
-                        "mediaItems",
-                        JSONArray().put(
-                            JSONObject().put("type", "video").put("url", cleanUrl)
-                                .put("qualities", fallbackQualities),
-                        ),
-                    )
-                    put("allowDownload", true)
-                    put("preventReason", JSONObject.NULL)
-                },
-            )
-            return
+        val videoUrls = mutableListOf<String>()
+        parsed.optJSONArray("videoList")?.let { vl ->
+            for (i in 0 until vl.length()) {
+                val s = vl.optString(i, "")
+                if (s.startsWith("http") && !s.contains("douyinstatic.com") && videoUrls.none { it == s }) {
+                    videoUrls.add(s.replace("playwm", "play"))
+                }
+            }
         }
-        fail("解析失败：页面渲染完成但未提取到视频数据")
+        if (videoUrls.isEmpty() && videoSrc.isNotEmpty() && !videoSrc.contains("douyinstatic.com")) {
+            videoUrls.add(videoSrc.replace("playwm", "play"))
+        }
+        if (videoUrls.isNotEmpty()) {
+            Log.i(TAG, "从 video 元素提取到 ${videoUrls.size} 个视频地址: ${videoUrls.first().take(80)}")
+            val mediaItems = JSONArray()
+            videoUrls.forEachIndexed { idx, u ->
+                val resolution = resolutionOfUrl(u)
+                val label = if (resolution > 0) "${resolution}p" else "当前画质"
+                val itemQ = JSONArray().put(JSONObject().put("label", label).put("url", u))
+                mediaItems.put(
+                    JSONObject().put("type", "video").put("url", u).put("qualities", itemQ),
+                )
+            }
+            val page = parsed.optString("title", "抖音视频").replace(Regex("\\s*[-–]\\s*抖音\\s*$"), "")
+            return JSONObject().apply {
+                put("videoId", "")
+                put("title", page)
+                put("author", parsed.optString("author", ""))
+                put("durationSec", 0)
+                put("coverUrl", parsed.optString("coverUrl", "").ifEmpty { JSONObject.NULL })
+                put("playUrl", videoUrls.first())
+                put("qualities", mediaItems.optJSONObject(0)?.optJSONArray("qualities") ?: JSONArray())
+                put("mediaItems", mediaItems)
+                put("allowDownload", true)
+                put("preventReason", JSONObject.NULL)
+            }
+        }
+        return null
+    }
+
+    /** 输出结果是否为纯图文（没有任何视频条目）——用于判断是否需要桌面版重试拿实况/动图 */
+    private fun isImageOnly(info: JSONObject): Boolean {
+        val media = info.optJSONArray("mediaItems") ?: return false
+        for (i in 0 until media.length()) {
+            if (media.optJSONObject(i)?.optString("type") == "video") return false
+        }
+        return true
     }
 
     // ── 构建输出 JSON ───────────────────────────────────────────────
 
     private fun buildInfo(detail: JSONObject): JSONObject {
+        Log.i(TAG, "aweme_detail 顶层字段: ${detail.keys().asSequence().toList().joinToString(",")}")
         val video = detail.optJSONObject("video") ?: JSONObject()
         val playAddr = video.optJSONObject("play_addr") ?: JSONObject()
         val urlList = playAddr.optJSONArray("url_list") ?: JSONArray()
@@ -553,6 +638,11 @@ class DouyinWebEngine {
         val author = detail.optJSONObject("author")?.optString("nickname", "") ?: ""
         val coverList = video.optJSONObject("cover")?.optJSONArray("url_list") ?: JSONArray()
         val coverUrl = if (coverList.length() > 0) coverList.getString(0) else ""
+        Log.i(
+            TAG,
+            "aweme_detail: aweme_type=${detail.optString("aweme_type", "?")} " +
+                "images=${detail.optJSONArray("images")?.length() ?: detail.optJSONObject("image_post_info")?.optJSONArray("images")?.length() ?: 0}",
+        )
         val durationMs = detail.optLong("duration", 0L)
         val durationSec = (durationMs / 1000).toInt()
         val vc = detail.optJSONObject("video_control") ?: JSONObject()
@@ -722,10 +812,8 @@ class DouyinWebEngine {
                 ?: image.optJSONObject("dynamic_video")
                 ?: image.optJSONObject("image_video")
             if (nestedVideo != null) {
-                val nestedAddr = nestedVideo.optJSONObject("play_addr") ?: JSONObject()
-                val nestedUrls = nestedAddr.optJSONArray("url_list") ?: JSONArray()
-                if (nestedUrls.length() > 0) {
-                    val nestedUrl = nestedUrls.optString(0).replace("playwm", "play")
+                val nestedUrl = videoUrlFrom(nestedVideo)
+                if (nestedUrl.isNotEmpty()) {
                     val nestedQualities = buildQualities(nestedVideo, nestedUrl)
                     result.put(
                         JSONObject().put("type", "video").put("url", nestedUrl)
@@ -734,6 +822,19 @@ class DouyinWebEngine {
                     continue
                 }
             }
+            // 兜底：实况/动图的 play_addr 可能藏在任意嵌套层级
+            // （如 video.dynamic_video.dynamic_video_list[*].play_addr），递归查找
+            val liveUrl = findLiveVideoUrl(image)
+            if (liveUrl.isNotEmpty()) {
+                Log.i(TAG, "图集第 ${i + 1} 项为动图/实况，提取到视频地址: ${liveUrl.take(90)}")
+                result.put(
+                    JSONObject().put("type", "video").put("url", liveUrl)
+                        .put("qualities", JSONArray()),
+                )
+                continue
+            }
+            // 未能提取视频：确认一下图集 item 顶层有哪些字段（帮助排查新型动图结构）
+            Log.i(TAG, "图集第 ${i + 1} 项未发现动图视频，字段: ${image.keys().asSequence().toList().joinToString(",")}")
 
             val candidates = listOf(
                 image.optJSONArray("url_list"),
@@ -754,6 +855,53 @@ class DouyinWebEngine {
             }
         }
         return result
+    }
+
+    /**
+     * 从视频对象提取可下载地址。兼容两种输入：
+     * 1. 视频包装对象（video/clip_video，内含 play_addr）
+     * 2. play_addr 地址对象本身（url_list / uri）
+     * url_list 为空时用 uri（video_id）拼官方 play 接口直链（302 到 CDN）。
+     */
+    private fun videoUrlFrom(videoObj: JSONObject): String {
+        val candidates = listOf(
+            videoObj,
+            videoObj.optJSONObject("play_addr"),
+            videoObj.optJSONObject("play_addr_lowbr"),
+            videoObj.optJSONObject("download_addr"),
+        )
+        for (addr in candidates) {
+            if (addr == null) continue
+            val urls = addr.optJSONArray("url_list") ?: JSONArray()
+            for (j in 0 until urls.length()) {
+                val u = urls.optString(j)
+                if (u.isNotBlank()) return u.replace("playwm", "play")
+            }
+            val uri = addr.optString("uri")
+            if (uri.length > 8) {
+                return "https://www.iesdouyin.com/aweme/v1/play/?video_id=$uri&ratio=720p&line=0"
+            }
+        }
+        return ""
+    }
+
+    /**
+     * 在图集 item 内递归查找实况照片/动图的视频地址。
+     * 抖音把动图视频放在 image 下的多层结构里（video / dynamic_video.dynamic_video_list[*]），
+     * 各版本接口层级不稳定，只认「play_addr 类对象」本身：凡名字为 play_addr* / download_addr
+     * 且带 url_list 或 uri 的对象都视为视频地址，避免漏抓。
+     */
+    private fun findLiveVideoUrl(obj: JSONObject, depth: Int = 0): String {
+        if (depth > 8) return ""
+        for (key in obj.keys()) {
+            val child = obj.opt(key) ?: continue
+            if (child !is JSONObject) continue
+            if (key.startsWith("play_addr") || key == "download_addr") {
+                videoUrlFrom(child).let { if (it.isNotEmpty()) return it }
+            }
+            findLiveVideoUrl(child, depth + 1).let { if (it.isNotEmpty()) return it }
+        }
+        return ""
     }
 
     companion object {
@@ -785,12 +933,18 @@ class DouyinWebEngine {
          *  优先从全局状态找 aweme_detail JSON，其次用 video 元素地址兜底。 */
         private const val JS_EXTRACT = """
             (function(){
-                var out = { videoSrc: '', title: '', author: '', coverUrl: '', detailJson: null };
+                var out = { videoSrc: '', title: '', author: '', coverUrl: '', detailJson: null, videoList: [] };
                 try {
                     var v = document.querySelector('video');
                     if (v) {
                         out.videoSrc = v.currentSrc || v.src || '';
                         out.coverUrl = v.poster || '';
+                    }
+                    // 桌面版实况/动图页面把动图视频渲染成 video 元素，收集全部地址
+                    var vids = document.querySelectorAll('video');
+                    for (var vi = 0; vi < vids.length && vi < 12; vi++) {
+                        var s = vids[vi].currentSrc || vids[vi].src || '';
+                        if (s) out.videoList.push(s);
                     }
                 } catch(e) {}
                 try { out.title = document.title || ''; } catch(e) {}

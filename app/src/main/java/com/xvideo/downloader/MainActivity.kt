@@ -272,7 +272,8 @@ fun MainScreen(
         if (targets.isEmpty()) return
         parsing = true
         scope.launch {
-            targets.forEach { parseOne(it) }
+            // 多条链接并行解析；抖音解析内部有 Mutex 自动排队（WebView 一次只能跑一个）
+            targets.map { url -> launch { parseOne(url) } }.forEach { it.join() }
             parsing = false
         }
     }
@@ -306,19 +307,20 @@ fun MainScreen(
         val ids = mutableListOf<Long>()
         val files = mutableListOf<HistoryFile>()
         if (v != null) {
-            ids += VideoDownloader.download(context, mediaId, v, douyin = isDouyin)
+            ids += VideoDownloader.download(context, mediaId, v, douyin = isDouyin, title = result.title)
             files += HistoryFile(
-                VideoDownloader.videoFileName(mediaId, v.quality, isDouyin),
+                VideoDownloader.videoFileName(result.title, mediaId, v.quality, isDouyin),
                 "Movies/XVideoDownloader",
             )
         }
         if (photos.isNotEmpty()) {
             ids += VideoDownloader.downloadPhotos(
-                context, mediaId, photos.mapIndexed { i, p -> i to p }, douyin = isDouyin,
+                context, mediaId, photos.mapIndexed { i, p -> i to p },
+                douyin = isDouyin, title = result.title,
             )
             files += photos.mapIndexed { i, p ->
                 HistoryFile(
-                    VideoDownloader.photoFileName(mediaId, i, p.url, isDouyin),
+                    VideoDownloader.photoFileName(result.title, mediaId, i, p.url, isDouyin),
                     "Pictures/XVideoDownloader",
                 )
             }
@@ -634,7 +636,8 @@ fun MainScreen(
                                         ?: if (isDouyin) DouyinParser.extractMediaId(card.url) ?: "douyin"
                                         else TweetParser.extractTweetId(card.url) ?: "photo"
                                     val id = VideoDownloader.downloadPhoto(
-                                        context, mediaId, index, photo, douyin = isDouyin
+                                        context, mediaId, index, photo,
+                                        douyin = isDouyin, title = card.result.title,
                                     )
                                     recordHistory(
                                         HistoryEntry(
@@ -648,7 +651,9 @@ fun MainScreen(
                                             thumbUrl = photo.url,
                                             files = listOf(
                                                 HistoryFile(
-                                                    VideoDownloader.photoFileName(mediaId, index, photo.url, isDouyin),
+                                                    VideoDownloader.photoFileName(
+                                                        card.result.title, mediaId, index, photo.url, isDouyin
+                                                    ),
                                                     "Pictures/XVideoDownloader",
                                                 )
                                             ),
