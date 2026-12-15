@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PlayArrow
@@ -88,10 +90,13 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.xvideo.downloader.download.DlStatus
+import com.xvideo.downloader.download.DownloadHistory
 import com.xvideo.downloader.download.DownloadUi
+import com.xvideo.downloader.download.HistoryEntry
 import com.xvideo.downloader.download.VideoDownloader
 import com.xvideo.downloader.parser.TweetParser
 import com.xvideo.downloader.ui.BlobShape
+import com.xvideo.downloader.ui.HistoryScreen
 import com.xvideo.downloader.ui.VideoCard
 import com.xvideo.downloader.ui.theme.AppTheme
 import com.xvideo.downloader.ui.theme.ThemeMode
@@ -137,13 +142,14 @@ private suspend fun addParsedHistory(context: Context, urls: Collection<String>)
 
 class MainActivity : ComponentActivity() {
 
+    // 分享进来的文本。launchMode=singleTask 时实例复用，后续分享经 onNewIntent 更新此状态，
+    // 界面通过 LaunchedEffect(sharedText) 响应（不再像旧实现那样每次分享都新建任务）
+    private val sharedTextState = mutableStateOf("")
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // 从其他 App「分享」链接进来时，预填链接
-        val sharedText = if (intent?.action == Intent.ACTION_SEND) {
-            intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-        } else ""
+        sharedTextState.value = extractSharedText(intent)
 
         setContent {
             val activityContext = this
@@ -173,7 +179,7 @@ class MainActivity : ComponentActivity() {
 
             AppTheme(mode = themeMode) {
                 MainScreen(
-                    initialUrls = extractUrls(sharedText),
+                    sharedText = sharedTextState.value,
                     themeMode = themeMode,
                     onThemeModeChange = { mode ->
                         themeMode = mode
@@ -183,7 +189,18 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // X 再次分享到本应用：复用同一实例，只更新状态触发解析
+        sharedTextState.value = extractSharedText(intent)
+    }
 }
+
+private fun extractSharedText(intent: Intent?): String =
+    if (intent?.action == Intent.ACTION_SEND) {
+        intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+    } else ""
 
 /** 单条解析卡片的状态 */
 sealed interface CardState {
@@ -201,7 +218,7 @@ sealed interface CardState {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MainScreen(
-    initialUrls: List<String>,
+    sharedText: String,
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
 ) {
@@ -209,12 +226,13 @@ fun MainScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var links by remember { mutableStateOf(initialUrls.distinct()) }
+    var links by remember { mutableStateOf(listOf<String>()) }
     var input by remember { mutableStateOf("") }
     var cards by remember { mutableStateOf<List<CardState>>(emptyList()) }
     var parsing by remember { mutableStateOf(false) }
     var backendUrl by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
     var parsedHistory by remember { mutableStateOf(setOf<String>()) }
     var historyLoaded by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { backendUrl = readBackendUrl(context) }
@@ -258,6 +276,19 @@ fun MainScreen(
         if (found.isNotEmpty()) {
             links = (links + found).distinct()
             input = ""
+        }
+    }
+
+    // 发起下载后写入历史记录（新记录排最前，最多保留 100 条）
+    fun recordHistory(ids: List<Long>, title: String, quality: String, location: String) {
+        scope.launch {
+            DownloadHistory.add(
+                context,
+                HistoryEntry(
+                    ids = ids, title = title, quality = quality,
+                    time = System.currentTimeMillis(), location = location,
+                ),
+            )
         }
     }
 
@@ -316,6 +347,21 @@ fun MainScreen(
         parsedHistory = readParsedHistory(context)
         historyLoaded = true
         checkClipboardForLinks()
+    }
+
+    // 分享进入（冷启动或已运行时 onNewIntent 更新 sharedText）：加入链接并自动解析
+    LaunchedEffect(sharedText) {
+        val found = extractUrls(sharedText)
+        if (found.isNotEmpty()) {
+            links = (links + found).distinct()
+            startParse(found)
+        }
+    }
+
+    // 下载历史页
+    if (showHistory) {
+        HistoryScreen(onBack = { showHistory = false })
+        return
     }
 
     // 下载进度轮询
@@ -390,6 +436,10 @@ fun MainScreen(
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.weight(1f))
+                // 下载历史：查看之前发起的下载任务
+                IconButton(onClick = { showHistory = true }) {
+                    Icon(Icons.Filled.History, contentDescription = "下载历史")
+                }
                 // 设置：cobalt 自定义后端（第四解析通道）
                 IconButton(onClick = { showSettings = true }) {
                     Icon(Icons.Filled.Settings, contentDescription = "设置")
@@ -413,6 +463,7 @@ fun MainScreen(
             Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .imePadding()
                 .padding(horizontal = 16.dp),
         ) {
             // 已添加的链接 chips
@@ -461,49 +512,7 @@ fun MainScreen(
                 }
             }
 
-            // 输入行
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    singleLine = true,
-                    shape = RoundedCornerShape(24.dp),
-                    placeholder = {
-                        Text(
-                            if (links.isEmpty()) "粘贴 X 链接，可一次多条"
-                            else "继续粘贴添加",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { addFromInput() }),
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(8.dp))
-                FilledTonalIconButton(onClick = { addFromInput() }) {
-                    Icon(Icons.Filled.Add, contentDescription = "添加")
-                }
-            }
-
-            // 解析按钮
-            Button(
-                onClick = { startParse(links) },
-                enabled = !parsing && links.isNotEmpty(),
-                shape = CircleShape,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp)
-                    .height(48.dp),
-            ) {
-                Text(
-                    when {
-                        parsing -> "解析中…"
-                        links.isEmpty() -> "粘贴链接后解析"
-                        else -> "解析 ${links.size} 条链接"
-                    }
-                )
-            }
-
+            // 内容区：空状态或解析卡片列表（占据剩余空间，输入/解析按钮固定在底部）
             if (links.isEmpty() && cards.isEmpty()) {
                 EmptyState(Modifier.weight(1f))
             } else {
@@ -590,6 +599,10 @@ fun MainScreen(
                                     val tweetId =
                                         TweetParser.extractTweetId(card.url) ?: "video"
                                     val id = VideoDownloader.download(context, tweetId, variant)
+                                    recordHistory(
+                                        listOf(id), urlLabel(card.url), variant.quality,
+                                        "Movies/XVideoDownloader",
+                                    )
                                     setCard(
                                         card.url,
                                         card.copy(
@@ -610,6 +623,11 @@ fun MainScreen(
                                         context, tweetId,
                                         card.result.photos.mapIndexed { i, p -> i to p },
                                     )
+                                    recordHistory(
+                                        listOf(videoId) + photoIds, urlLabel(card.url),
+                                        "${variant.quality} + 图片",
+                                        "Movies 与 Pictures/XVideoDownloader",
+                                    )
                                     setCard(
                                         card.url,
                                         card.copy(
@@ -626,6 +644,11 @@ fun MainScreen(
                                         TweetParser.extractTweetId(card.url) ?: "photo"
                                     val id = VideoDownloader.downloadPhoto(
                                         context, tweetId, index, photo
+                                    )
+                                    recordHistory(
+                                        listOf(id), urlLabel(card.url),
+                                        "原图 · 第 ${index + 1} 张",
+                                        "Pictures/XVideoDownloader",
                                     )
                                     setCard(
                                         card.url,
@@ -646,6 +669,11 @@ fun MainScreen(
                                             context, tweetId,
                                             photos.mapIndexed { i, p -> i to p },
                                         )
+                                        recordHistory(
+                                            ids, urlLabel(card.url),
+                                            "全部图片 ${photos.size} 张",
+                                            "Pictures/XVideoDownloader",
+                                        )
                                         setCard(
                                             card.url,
                                             card.copy(
@@ -662,6 +690,50 @@ fun MainScreen(
                         }
                     }
                 }
+            }
+
+            // 输入行（固定在屏幕底部，拇指易触达）
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    singleLine = true,
+                    shape = RoundedCornerShape(24.dp),
+                    placeholder = {
+                        Text(
+                            if (links.isEmpty()) "粘贴 X 链接，可一次多条"
+                            else "继续粘贴添加",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { addFromInput() }),
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                FilledTonalIconButton(onClick = { addFromInput() }) {
+                    Icon(Icons.Filled.Add, contentDescription = "添加")
+                }
+            }
+
+            // 解析按钮（最底部，单手点击舒适）
+            Button(
+                onClick = { startParse(links) },
+                enabled = !parsing && links.isNotEmpty(),
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp)
+                    .height(48.dp),
+            ) {
+                Text(
+                    when {
+                        parsing -> "解析中…"
+                        links.isEmpty() -> "粘贴链接后解析"
+                        else -> "解析 ${links.size} 条链接"
+                    }
+                )
             }
         }
     }
