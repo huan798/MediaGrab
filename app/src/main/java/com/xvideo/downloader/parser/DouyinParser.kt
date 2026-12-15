@@ -152,6 +152,7 @@ object DouyinParser {
             durationMs = durationMs,
             variants = variants,
             photos = photos,
+            mediaId = mediaId,
         )
     }
 }

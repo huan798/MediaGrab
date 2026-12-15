@@ -36,7 +36,8 @@ data class ParseResult(
     val posterUrl: String?,     // 播放器封面帧
     val durationMs: Long,
     val variants: List<VideoVariant>,
-    val photos: List<PhotoItem> = emptyList()
+    val photos: List<PhotoItem> = emptyList(),
+    val mediaId: String? = null // 平台作品 ID（解析器已知时提供，供文件命名）
 ) {
     val isSuccess: Boolean get() = variants.isNotEmpty() || photos.isNotEmpty()
 }

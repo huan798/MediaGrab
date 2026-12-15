@@ -299,11 +299,9 @@ fun MainScreen(
         if (!hasVideo && photos.isEmpty()) return
         // 平台感知：抖音作品用「抖音」前缀文件名 + CDN 专用请求头，同一保存目录
         val isDouyin = DouyinParser.isDouyinLink(card.url)
-        val mediaId = if (isDouyin) {
-            DouyinParser.extractMediaId(card.url) ?: "douyin"
-        } else {
-            TweetParser.extractTweetId(card.url) ?: "media"
-        }
+        val mediaId = result.mediaId
+            ?: if (isDouyin) DouyinParser.extractMediaId(card.url) ?: "douyin"
+            else TweetParser.extractTweetId(card.url) ?: "media"
         val v = if (hasVideo) (variant ?: result.variants.maxByOrNull { it.bitrate }!!) else null
         val ids = mutableListOf<Long>()
         val files = mutableListOf<HistoryFile>()
@@ -339,7 +337,7 @@ fun MainScreen(
         else if (v != null) "video" else "photo"
         recordHistory(
             HistoryEntry(
-                ids = ids, title = urlLabel(card.url), quality = quality,
+                ids = ids, title = result.title.take(40), quality = quality,
                 time = System.currentTimeMillis(), location = location, kind = kind,
                 mediaUrl = v?.url ?: photos.first().url,
                 thumbUrl = result.posterUrl ?: photos.firstOrNull()?.url.orEmpty(),
@@ -632,18 +630,16 @@ fun MainScreen(
                                 },
                                 onDownloadPhoto = { photo, index ->
                                     val isDouyin = DouyinParser.isDouyinLink(card.url)
-                                    val mediaId = if (isDouyin) {
-                                        DouyinParser.extractMediaId(card.url) ?: "douyin"
-                                    } else {
-                                        TweetParser.extractTweetId(card.url) ?: "photo"
-                                    }
+                                    val mediaId = card.result.mediaId
+                                        ?: if (isDouyin) DouyinParser.extractMediaId(card.url) ?: "douyin"
+                                        else TweetParser.extractTweetId(card.url) ?: "photo"
                                     val id = VideoDownloader.downloadPhoto(
                                         context, mediaId, index, photo, douyin = isDouyin
                                     )
                                     recordHistory(
                                         HistoryEntry(
                                             ids = listOf(id),
-                                            title = urlLabel(card.url),
+                                            title = card.result.title.take(40),
                                             quality = "原图 · 第 ${index + 1} 张",
                                             time = System.currentTimeMillis(),
                                             location = "Pictures/XVideoDownloader",
@@ -810,10 +806,11 @@ private fun isSupportedLink(url: String): Boolean =
 
 fun extractUrls(text: String): List<String> {
     val withProto = URL_REGEX.findAll(text)
-        .map { it.value.trimEnd(',', '，', ')', '）', '"', '\'') }
+        .map { it.value.trimEnd(',', '，', ')', '）', '"', '\'', '/') }
         .filter(::isSupportedLink)
     // 抖音分享文本可能是不带协议的短链（v.douyin.com/xxx）
-    val bare = BARE_DOUYIN_REGEX.findAll(text).map { "https://${it.value}" }
+    val bare = BARE_DOUYIN_REGEX.findAll(text)
+        .map { "https://${it.value.trimEnd('/')}" }
     return (withProto + bare).distinct().toList()
 }
 
