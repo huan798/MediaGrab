@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -73,10 +75,10 @@ import coil.compose.AsyncImage
 import com.xvideo.downloader.download.DlStatus
 import com.xvideo.downloader.download.DownloadHistory
 import com.xvideo.downloader.download.HistoryEntry
+import com.xvideo.downloader.download.HistoryFile
 import com.xvideo.downloader.download.VideoDownloader
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -101,23 +103,21 @@ fun HistoryScreen(onBack: () -> Unit) {
     var showClearDialog by remember { mutableStateOf(false) }
     var deletingEntry by remember { mutableStateOf<HistoryEntry?>(null) }
     var redownloadEntry by remember { mutableStateOf<HistoryEntry?>(null) }
-    // 正在播放（视频，含本地文件）/ 预览（图片）
-    var playingEntry by remember { mutableStateOf<Pair<HistoryEntry, File>?>(null) }
-    var previewEntry by remember { mutableStateOf<Pair<HistoryEntry, File>?>(null) }
+    // 正在全屏浏览的记录（左右滑动切换全部媒体）
+    var viewingEntry by remember { mutableStateOf<HistoryEntry?>(null) }
 
     fun notify(msg: String) {
         scope.launch { snackbarHostState.showSnackbar(msg) }
     }
 
-    /** 点击某条记录：文件在 → 视频/图片全屏查看；文件被删 → 弹「重新下载」确认 */
+    /** 点击某条记录：任一文件在 → 全屏浏览器（左右滑动切换）；全被删 → 弹「重新下载」确认 */
     fun openEntry(entry: HistoryEntry) {
-        val primary = entry.files.firstOrNull()
-        if (primary == null) {
+        if (entry.files.isEmpty()) {
             notify("旧版本记录，无文件信息")
             return
         }
-        val local = VideoDownloader.localFile(primary)
-        if (local == null) {
+        val anyLocal = entry.files.any { VideoDownloader.localFile(it) != null }
+        if (!anyLocal) {
             if (entry.mediaUrl.isNotBlank()) {
                 redownloadEntry = entry
             } else {
@@ -125,8 +125,7 @@ fun HistoryScreen(onBack: () -> Unit) {
             }
             return
         }
-        if (entry.kind == "photo") previewEntry = entry to local
-        else playingEntry = entry to local
+        viewingEntry = entry
     }
 
     fun doClear(alsoFiles: Boolean) {
@@ -250,76 +249,9 @@ fun HistoryScreen(onBack: () -> Unit) {
         )
     }
 
-    // ── 视频全屏播放（本地文件，退出即释放） ──
-    playingEntry?.let { (entry, file) ->
-        Dialog(
-            onDismissRequest = { playingEntry = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
-        ) {
-            val player = remember(entry.time) {
-                ExoPlayer.Builder(context).build().apply {
-                    setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(file)))
-                    prepare()
-                    playWhenReady = true
-                }
-            }
-            DisposableEffect(Unit) { onDispose { player.release() } }
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-            ) {
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            this.player = player
-                            useController = true
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
-                IconButton(
-                    onClick = { playingEntry = null },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(12.dp)
-                        .padding(top = 28.dp),
-                ) {
-                    Icon(Icons.Filled.Close, contentDescription = "关闭", tint = Color.White)
-                }
-            }
-        }
-    }
-
-    // ── 图片全屏预览（本地原图） ──
-    previewEntry?.let { (entry, file) ->
-        Dialog(
-            onDismissRequest = { previewEntry = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.95f))
-                    .clickable { previewEntry = null },
-            ) {
-                AsyncImage(
-                    model = file,
-                    contentDescription = "图片预览",
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Fit,
-                )
-                IconButton(
-                    onClick = { previewEntry = null },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(12.dp)
-                        .padding(top = 28.dp),
-                ) {
-                    Icon(Icons.Filled.Close, contentDescription = "关闭", tint = Color.White)
-                }
-            }
-        }
+    // ── 全屏媒体浏览器：左右滑动切换全部媒体（视频播放 / 图片大图） ──
+    viewingEntry?.let { entry ->
+        MediaViewerDialog(entry = entry, onDismiss = { viewingEntry = null })
     }
 
     Scaffold(
@@ -532,6 +464,132 @@ private fun DeleteOptionCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+    }
+}
+
+/**
+ * 全屏媒体浏览器：横向滑动逐个查看一条记录的全部媒体。
+ * 视频页当前页自动播放（滑走即释放），图片页全比例显示；顶部页码 + 右上关闭。
+ * 某个文件被外部删除时该页显示占位，不影响其他页浏览。
+ */
+@Composable
+private fun MediaViewerDialog(entry: HistoryEntry, onDismiss: () -> Unit) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        val pagerState = rememberPagerState(pageCount = { entry.files.size })
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize(),
+            ) { index ->
+                ViewerPage(entry.files[index], isCurrent = pagerState.currentPage == index)
+            }
+            if (entry.files.size > 1) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.Black.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 44.dp),
+                ) {
+                    Text(
+                        "${pagerState.currentPage + 1} / ${entry.files.size}",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    )
+                }
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(12.dp)
+                    .padding(top = 28.dp),
+            ) {
+                Icon(Icons.Filled.Close, contentDescription = "关闭", tint = Color.White)
+            }
+        }
+    }
+}
+
+/** 浏览器单页：.mp4 → 视频（当前页播放），其他 → 图片，文件缺失 → 占位 */
+@Composable
+private fun ViewerPage(file: HistoryFile, isCurrent: Boolean) {
+    val context = LocalContext.current
+    val local = remember(file.name) { VideoDownloader.localFile(file) }
+    when {
+        local != null && file.name.endsWith(".mp4", true) -> {
+            if (isCurrent) {
+                val player = remember(file.name) {
+                    ExoPlayer.Builder(context).build().apply {
+                        setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(local)))
+                        prepare()
+                        playWhenReady = true
+                    }
+                }
+                DisposableEffect(file.name) { onDispose { player.release() } }
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            this.player = player
+                            useController = true
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                // 相邻页不创建播放器：黑底 + 播放图标占位
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.5f),
+                        modifier = Modifier.size(48.dp),
+                    )
+                }
+            }
+        }
+        local != null -> {
+            AsyncImage(
+                model = local,
+                contentDescription = "图片预览",
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(enabled = false) {},
+                contentScale = ContentScale.Fit,
+            )
+        }
+        else -> {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        Icons.Filled.BrokenImage,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.6f),
+                        modifier = Modifier.size(40.dp),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "文件已删除",
+                        color = Color.White.copy(alpha = 0.6f),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
         }
     }
