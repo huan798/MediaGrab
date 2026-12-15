@@ -1,9 +1,6 @@
 package com.xvideo.downloader
 
 import android.Manifest
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -97,9 +94,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -116,6 +110,7 @@ import com.xvideo.downloader.parser.DouyinParser
 import com.xvideo.downloader.parser.TweetParser
 import com.xvideo.downloader.parser.VideoVariant
 import com.xvideo.downloader.service.CopyDetectService
+import com.xvideo.downloader.service.QuickNotify
 import com.xvideo.downloader.ui.BlobShape
 import com.xvideo.downloader.ui.HistoryScreen
 import com.xvideo.downloader.ui.VideoCard
@@ -169,42 +164,6 @@ private suspend fun writeQuickNotify(context: Context, on: Boolean) {
     context.dataStore.edit { it[KEY_QUICK_NOTIFY] = on }
 }
 
-private const val QUICK_NOTIFY_ID = 1001
-private const val QUICK_NOTIFY_CHANNEL = "quick_entry"
-
-/** 挂常驻通知「点此解析剪贴板链接」：抖音/X 复制链接后下拉通知栏一键跳回 */
-private fun ensureQuickNotification(context: Context) {
-    if (Build.VERSION.SDK_INT >= 33 &&
-        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
-        != PackageManager.PERMISSION_GRANTED
-    ) return
-    val nm = NotificationManagerCompat.from(context)
-    if (Build.VERSION.SDK_INT >= 26) {
-        nm.createNotificationChannel(
-            NotificationChannel(QUICK_NOTIFY_CHANNEL, "快捷入口", NotificationManager.IMPORTANCE_MIN),
-        )
-    }
-    val pi = PendingIntent.getActivity(
-        context, 10,
-        Intent(context, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
-        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-    )
-    val notification = NotificationCompat.Builder(context, QUICK_NOTIFY_CHANNEL)
-        .setSmallIcon(R.drawable.ic_quick_download)
-        .setContentTitle("点此解析剪贴板链接")
-        .setContentText("从抖音/X 复制链接后，点这里快速解析下载")
-        .setOngoing(true)
-        .setPriority(NotificationCompat.PRIORITY_MIN)
-        .setContentIntent(pi)
-        .build()
-    runCatching { nm.notify(QUICK_NOTIFY_ID, notification) }
-}
-
-private fun cancelQuickNotification(context: Context) {
-    NotificationManagerCompat.from(context).cancel(QUICK_NOTIFY_ID)
-}
-
 /** 悬浮提醒条/磁贴跳转进来：本次前台没发现链接时给出明确提示（单次标记） */
 private var pendingFromCopy = false
 
@@ -230,7 +189,7 @@ class MainActivity : ComponentActivity() {
         ) {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        ensureQuickNotification(this)
+        QuickNotify.postDefault(this)
 
         setContent {
             val activityContext = this
@@ -299,14 +258,14 @@ private fun SettingsSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    var accessibilityOn by remember { mutableStateOf(CopyDetectService.isRunning) }
+    var accessibilityOn by remember { mutableStateOf(CopyDetectService.systemEnabled(context)) }
     var overlayOn by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     // 从系统设置页返回时刷新授权状态
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, e ->
             if (e == Lifecycle.Event.ON_RESUME) {
-                accessibilityOn = CopyDetectService.isRunning
+                accessibilityOn = CopyDetectService.systemEnabled(context)
                 overlayOn = Settings.canDrawOverlays(context)
             }
         }
@@ -665,7 +624,11 @@ fun MainScreen(
         composeView.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
         // 辅钩子：ON_RESUME
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) checkClipboardForLinks()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                // 从「识别到链接」通知/悬浮条点进 app 后：通知恢复默认态
+                if (QuickNotify.showingDetected) QuickNotify.postDefault(context)
+                checkClipboardForLinks()
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
@@ -708,7 +671,7 @@ fun MainScreen(
                 quickNotifyOn = on
                 scope.launch {
                     writeQuickNotify(context, on)
-                    if (on) ensureQuickNotification(context) else cancelQuickNotification(context)
+                    if (on) QuickNotify.postDefault(context) else QuickNotify.cancel(context)
                 }
             },
             onDismiss = { showSettings = false },

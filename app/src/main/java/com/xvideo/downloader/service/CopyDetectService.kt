@@ -1,6 +1,7 @@
 package com.xvideo.downloader.service
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -37,10 +38,24 @@ class CopyDetectService : AccessibilityService() {
         private const val DEBOUNCE_MS = 15_000L
         private const val AUTO_DISMISS_MS = 6_000L
 
-        /** 服务是否已连接（设置页显示状态用） */
+        /** 服务是否已连接（进程内绑定状态） */
         @Volatile
         var isRunning: Boolean = false
             private set
+
+        /**
+         * 读取系统设置里的真实开关状态（设置页展示用）。
+         * 比 isRunning 可靠：不依赖本进程绑定时机，MIUI 上也能反映实际状态。
+         */
+        fun systemEnabled(context: Context): Boolean {
+            val cn = android.content.ComponentName(context, CopyDetectService::class.java)
+            val expected = setOf(cn.flattenToString(), cn.flattenToShortString())
+            val enabled = Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+            ) ?: return false
+            return enabled.split(':').any { it.trim() in expected }
+        }
 
         private var lastToastAt = 0L
     }
@@ -69,7 +84,9 @@ class CopyDetectService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || event.eventType != AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) return
-        val text = event.text?.joinToString(" ") ?: return
+        Log.d(TAG, "收到通知事件（来源=${event.packageName}）")
+        val cd = event.contentDescription?.toString().orEmpty()
+        val text = event.text?.joinToString(" ").orEmpty() + " " + cd
         // 覆盖抖音「链接已复制/复制成功」、X「Link copied」等文案
         val hit = text.contains("复制") || text.contains("拷贝") || text.contains("copied", ignoreCase = true)
         if (!hit) return
@@ -78,6 +95,8 @@ class CopyDetectService : AccessibilityService() {
         lastToastAt = now
         Log.i(TAG, "检测到复制提示（来源=${event.packageName}）")
         showFloatingBar()
+        // 常驻通知同步变为「已识别到链接」；用户点进 app 后由 MainActivity 恢复默认态
+        QuickNotify.postDetected(this)
     }
 
     override fun onInterrupt() {}
