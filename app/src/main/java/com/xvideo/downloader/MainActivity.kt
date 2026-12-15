@@ -71,7 +71,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -125,7 +124,6 @@ private val Context.dataStore by preferencesDataStore(name = "settings")
 private val KEY_THEME = stringPreferencesKey("theme_mode")
 private val KEY_BACKEND = stringPreferencesKey("cobalt_backend")
 private val KEY_PARSED_HISTORY = stringPreferencesKey("parsed_history")
-private val KEY_QUICK_NOTIFY = booleanPreferencesKey("quick_notify_enabled")
 
 private suspend fun readThemeMode(context: Context): ThemeMode =
     context.dataStore.data.first()[KEY_THEME]
@@ -157,13 +155,6 @@ private suspend fun addParsedHistory(context: Context, urls: Collection<String>)
     }
 }
 
-private suspend fun readQuickNotify(context: Context): Boolean =
-    context.dataStore.data.first()[KEY_QUICK_NOTIFY] ?: true
-
-private suspend fun writeQuickNotify(context: Context, on: Boolean) {
-    context.dataStore.edit { it[KEY_QUICK_NOTIFY] = on }
-}
-
 /** 悬浮提醒条/磁贴跳转进来：本次前台没发现链接时给出明确提示（单次标记） */
 private var pendingFromCopy = false
 
@@ -182,14 +173,13 @@ class MainActivity : ComponentActivity() {
         sharedTextState.value = extractSharedText(intent)
         if (intent?.getBooleanExtra("from_copy", false) == true) pendingFromCopy = true
 
-        // Android 13+ 通知运行时权限（常驻快捷入口需要）
+        // Android 13+ 通知运行时权限（识别态横幅通知需要）
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
         ) {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        QuickNotify.postDefault(this)
 
         setContent {
             val activityContext = this
@@ -307,16 +297,14 @@ private fun openHitChannelSettings(context: Context) {
 
 /**
  * 设置面板：快捷下载入口。
- * - 复制链接自动提醒：无障碍服务监听抖音/X 的复制提示 → 悬浮提醒 → 点击跳回自动解析
+ * - 复制链接自动提醒：无障碍服务监听抖音/X 的复制提示 → 悬浮提醒 + 横幅通知 → 点击跳回自动解析
  *   （Android 10 起后台读剪贴板被系统禁止，无障碍是被系统认可的正规路径之一）
- * - 悬浮窗权限：悬浮提醒条的显示依赖
- * - 常驻通知 / 快捷设置磁贴：无权限的兜底入口，点击跳回本应用自动读剪贴板
+ * - 后台保活 / 横幅通知：MIUI 相关开关引导
+ * - 快捷设置磁贴：兜底入口，点击跳回本应用自动读剪贴板
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsSheet(
-    quickNotifyOn: Boolean,
-    onQuickNotifyChange: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -385,28 +373,7 @@ private fun SettingsSheet(
             ActionButton("去开启横幅通知") { openHitChannelSettings(context) }
             Spacer(Modifier.height(12.dp))
 
-            // ③ 常驻通知（无需权限引导，仅 Android 13+ 通知权限）
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "常驻通知入口",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        "下拉通知栏点「点此解析剪贴板链接」一键跳回（复制后两步）",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(checked = quickNotifyOn, onCheckedChange = onQuickNotifyChange)
-            }
-            Spacer(Modifier.height(12.dp))
-
-            // ④ 快捷设置磁贴（说明性条目）
+            // ③ 快捷设置磁贴（说明性条目）
             SettingRow(
                 title = "快捷设置磁贴",
                 desc = "下拉快捷设置面板 → 编辑 → 添加「视频下载」磁贴，点击即解析剪贴板链接。",
@@ -495,7 +462,6 @@ fun MainScreen(
     var parsing by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
-    var quickNotifyOn by remember { mutableStateOf(true) }
     var parsedHistory by remember { mutableStateOf(setOf<String>()) }
     var historyLoaded by remember { mutableStateOf(false) }
 
@@ -685,7 +651,7 @@ fun MainScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 // 从「识别到链接」通知/悬浮条点进 app 后：通知恢复默认态
-                if (QuickNotify.showingDetected) QuickNotify.postDefault(context)
+                if (QuickNotify.showingDetected) QuickNotify.cancel(context)
                 checkClipboardForLinks()
             }
         }
@@ -720,19 +686,8 @@ fun MainScreen(
     }
 
     // 设置面板（快捷下载入口）
-    LaunchedEffect(showSettings) {
-        if (showSettings) quickNotifyOn = readQuickNotify(context)
-    }
     if (showSettings) {
         SettingsSheet(
-            quickNotifyOn = quickNotifyOn,
-            onQuickNotifyChange = { on ->
-                quickNotifyOn = on
-                scope.launch {
-                    writeQuickNotify(context, on)
-                    if (on) QuickNotify.postDefault(context) else QuickNotify.cancel(context)
-                }
-            },
             onDismiss = { showSettings = false },
         )
     }
@@ -771,7 +726,7 @@ fun MainScreen(
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.weight(1f))
-                // 设置：快捷下载入口（复制提醒无障碍/悬浮窗/常驻通知/磁贴）
+                // 设置：快捷下载入口（复制提醒无障碍/后台保活/横幅通知/磁贴）
                 IconButton(onClick = { showSettings = true }) {
                     Icon(Icons.Filled.Settings, contentDescription = "设置")
                 }

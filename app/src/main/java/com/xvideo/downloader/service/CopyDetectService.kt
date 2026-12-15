@@ -89,15 +89,22 @@ class CopyDetectService : AccessibilityService() {
         val cd = event.contentDescription?.toString().orEmpty()
         val text = event.text?.joinToString(" ").orEmpty() + " " + cd
         Log.d(TAG, "收到通知事件（来源=${event.packageName}，文本=[$text]）")
-        // 覆盖抖音「链接已复制/复制成功」、X「Link copied」等文案
-        val hit = text.contains("复制") || text.contains("拷贝") || text.contains("copied", ignoreCase = true)
+        // 两类触发源：
+        // 1. 抖音等应用自己的复制 Toast（文本含「复制/拷贝/copied」）
+        // 2. X（Twitter）等走系统剪贴板气泡的应用不产生 Toast 事件，
+        //    但 MIUI 的智能剪贴板服务（com.xiaomi.aicr）会发出空文本通知事件，
+        //    实测与复制动作一一对应，作为 MIUI 上的通用复制信号（点进去后读剪贴板校验）
+        val src = event.packageName?.toString().orEmpty()
+        val hit = text.contains("复制") || text.contains("拷贝") ||
+            text.contains("copied", ignoreCase = true) ||
+            src == "com.xiaomi.aicr"
         if (!hit) return
         val now = System.currentTimeMillis()
         if (now - lastToastAt < DEBOUNCE_MS) return
         lastToastAt = now
-        Log.i(TAG, "检测到复制提示（来源=${event.packageName}）")
+        Log.i(TAG, "检测到复制提示（来源=$src）")
         showFloatingBar()
-        // 常驻通知同步变为「已识别到链接」；用户点进 app 后由 MainActivity 恢复默认态
+        // 弹出横幅通知；用户点进 app 后由 MainActivity 取消
         QuickNotify.postDetected(this)
     }
 
