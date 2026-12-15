@@ -36,6 +36,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -90,6 +91,11 @@ fun HistoryScreen(onBack: () -> Unit) {
     var loaded by remember { mutableStateOf(false) }
     // 每组任务 id 对应的实时状态（DownloadManager 任务完成后记录仍在，可查）
     var statuses by remember { mutableStateOf<Map<List<Long>, DlStatus>>(emptyMap()) }
+    // 文件存在性签名变化时自增，强制行内 localFile 缓存刷新（重下完成/外部删除立即生效）
+    var fileTick by remember { mutableStateOf(0) }
+    var lastFileSig by remember { mutableStateOf("") }
+    // 正在跟踪的重新下载任务 id，用于完成/失败提示
+    var redownloadIds by remember { mutableStateOf<List<Long>?>(null) }
 
     var showClearDialog by remember { mutableStateOf(false) }
     var deletingEntry by remember { mutableStateOf<HistoryEntry?>(null) }
@@ -150,7 +156,8 @@ fun HistoryScreen(onBack: () -> Unit) {
             val id = VideoDownloader.redownload(context, entry.mediaUrl, file.name, file.dir)
             DownloadHistory.updateIds(context, entry, listOf(id))
             entries = DownloadHistory.list(context)
-            notify("已重新开始下载")
+            redownloadIds = listOf(id)
+            notify("已重新开始下载，完成后会提示")
         }
     }
 
@@ -159,11 +166,37 @@ fun HistoryScreen(onBack: () -> Unit) {
         loaded = true
     }
 
-    // 状态轮询：按 id 实时计算进度/完成态
+    // 状态轮询：按 id 实时计算进度/完成态；文件存在性变化时刷新行缓存并提示重下结果
     LaunchedEffect(entries) {
         if (entries.isEmpty()) return@LaunchedEffect
         while (true) {
-            statuses = entries.associate { it.ids to VideoDownloader.queryStatus(context, it.ids) }
+            val newStatuses =
+                entries.associate { it.ids to VideoDownloader.queryStatus(context, it.ids) }
+            statuses = newStatuses
+
+            // 本地文件存在性签名：任一变化（重下落盘 / 用户在相册删除）→ 刷新行内缓存
+            val sig = entries.joinToString("|") { e ->
+                "${e.time}:${e.files.firstOrNull()?.let { VideoDownloader.localFile(it) != null }}"
+            }
+            if (sig != lastFileSig) {
+                lastFileSig = sig
+                fileTick++
+            }
+
+            // 重新下载结果跟踪：完成/失败弹提示
+            redownloadIds?.let { ids ->
+                when (val st = newStatuses[ids]) {
+                    is DlStatus.Done -> {
+                        redownloadIds = null
+                        notify("重新下载完成")
+                    }
+                    is DlStatus.Error -> {
+                        redownloadIds = null
+                        notify("重新下载失败")
+                    }
+                    else -> {}
+                }
+            }
             delay(600)
         }
     }
@@ -388,6 +421,7 @@ fun HistoryScreen(onBack: () -> Unit) {
                     HistoryRow(
                         entry = entry,
                         status = statuses[entry.ids],
+                        fileTick = fileTick,
                         onOpen = { openEntry(entry) },
                         onDelete = { deletingEntry = entry },
                     )
@@ -401,14 +435,16 @@ fun HistoryScreen(onBack: () -> Unit) {
 private fun HistoryRow(
     entry: HistoryEntry,
     status: DlStatus?,
+    fileTick: Int,
     onOpen: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val timeText = remember(entry.time) {
         SimpleDateFormat("MM月dd日 HH:mm", Locale.CHINA).format(Date(entry.time))
     }
-    // 主文件是否还在本地（决定点击行为与角标）；启动下载瞬间文件尚未落盘，按任务状态放宽判断
-    val primaryFile = remember(entry.time, entry.title) {
+    // 主文件是否还在本地（决定点击行为与角标）；启动下载瞬间文件尚未落盘，按任务状态放宽判断。
+    // fileTick 变化（重下落盘/外部删除）时强制重新检查，避免 remember 缓存过期
+    val primaryFile = remember(entry.time, entry.title, fileTick) {
         entry.files.firstOrNull()?.let { VideoDownloader.localFile(it) }
     }
     val missing = entry.files.isNotEmpty() && primaryFile == null &&
@@ -492,14 +528,28 @@ private fun HistoryRow(
                 Text(
                     when {
                         missing -> "文件已删除 · 保存于 ${entry.location}"
+                        status is DlStatus.Running -> "下载中 ${status.percent}%"
                         else -> "保存于 ${entry.location}"
                     },
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (missing) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = when {
+                        missing -> MaterialTheme.colorScheme.error
+                        status is DlStatus.Running -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (!missing && status is DlStatus.Running) {
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { status.percent / 100f },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                    )
+                }
             }
             // 单条删除（与顶部垃圾桶同功能，仅针对本条）
             IconButton(onClick = onDelete) {
