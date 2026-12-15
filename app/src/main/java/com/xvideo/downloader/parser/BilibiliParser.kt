@@ -75,11 +75,103 @@ object BilibiliParser {
 
     suspend fun parse(context: Context, link: String): ParseResult = withContext(Dispatchers.IO) {
         val url = resolveLink(link.trim())
-        if (isOpusLink(url) || extractBvid(url) == null) {
-            parseOpus(context, link, url)
-        } else {
-            parseVideo(link, url)
+        val epId = extractBangumiEpId(url)
+        when {
+            epId != null -> parseBangumi(originLink = link, epId = epId)
+            isOpusLink(url) -> parseOpus(context, link, url)
+            extractBvid(url) != null -> parseVideo(link, url)
+            else -> parseOpus(context, link, url)
         }
+    }
+
+    // ── 番剧/纪录片（PGC）流程 ──────────────────────────────────
+
+    /** 番剧/纪录片专页链接 → 分集 epId（b23.tv/ep271783 已 302 成 /bangumi/play/ep271783） */
+    fun extractBangumiEpId(url: String): String? =
+        Regex("/bangumi/play/ep(\\d+)").find(url)?.groupValues?.get(1)
+            ?: Regex("b23\\.tv/ep(\\d+)").find(url)?.groupValues?.get(1)
+
+    /**
+     * 纪录片/番剧：pgc/view/web/season 拿分集信息（标题/封面/cid），
+     * pgc/player/web/playurl（免 WBI，带 try_look=1）拿流：
+     *   - 免费集：DASH 完整正片（未登录最高 720/1080P 视情况）→ DASH 合成
+     *   - 会员专享集：is_preview=1，未登录仅下发 6 分钟 360P 试看 durl →
+     *     依旧可下载，画质标注「试看片段」明确告知
+     */
+    private fun parseBangumi(originLink: String, epId: String): ParseResult {
+        val season = getJson(
+            "https://api.bilibili.com/pgc/view/web/season?ep_id=$epId", REFERER, buvid(),
+        )
+        if (season.optInt("code") != 0) {
+            throw ParseException("纪录片/番剧信息获取失败（code=${season.optInt("code")}）")
+        }
+        val result = season.optJSONObject("result") ?: throw ParseException("接口返回异常")
+        val seasonTitle = result.optString("title", "B站纪录片").take(40)
+        val episodes = result.optJSONArray("episodes")
+            ?: throw ParseException("未获取到分集信息")
+        var ep: JSONObject? = null
+        for (i in 0 until episodes.length()) {
+            val e = episodes.optJSONObject(i) ?: continue
+            if (e.optLong("id", 0L).toString() == epId) { ep = e; break }
+        }
+        ep = ep ?: episodes.optJSONObject(0) ?: throw ParseException("未找到对应分集")
+        val cid = ep.optLong("cid", 0L)
+        if (cid <= 0) throw ParseException("未能确定分集 cid")
+        val epTitle = (ep.optString("long_title", "").ifBlank { ep.optString("title", "") }).take(25)
+        val pic = ep.optString("cover", "").ifBlank { result.optString("cover", "") }.ifBlank { null }
+
+        val play = getJson(
+            "https://api.bilibili.com/pgc/player/web/playurl" +
+                "?ep_id=$epId&cid=$cid&qn=80&fnval=4048&fnver=0&fourk=1&try_look=1",
+            REFERER, buvid(),
+        )
+        if (play.optInt("code") != 0) {
+            throw ParseException("播放地址获取失败（code=${play.optInt("code")}）")
+        }
+        val res = play.optJSONObject("result") ?: throw ParseException("接口返回异常")
+        val preview = res.optInt("is_preview", 0) == 1
+
+        val variants = mutableListOf<VideoVariant>()
+
+        // DASH（完整正片才有）：最高档视频流 + 最高码率音频流
+        if (!preview) {
+            dashVariant(res.optJSONObject("dash"))?.let { variants.add(it) }
+        }
+
+        // durl（试看片段；或 DASH 不可用时的兜底）
+        val durl = res.optJSONArray("durl")
+        var previewMs = 0L
+        if (durl != null && durl.length() > 0) {
+            val seg0 = durl.optJSONObject(0)
+            for (i in 0 until durl.length()) {
+                previewMs += durl.optJSONObject(i)?.optLong("length", 0L) ?: 0L
+            }
+            val u = seg0?.optString("url").orEmpty()
+            if (u.isNotBlank()) {
+                val q = res.optInt("quality", 0)
+                val desc = when (q) {
+                    32 -> "360P"
+                    16 -> "240P"
+                    else -> "${q}P"
+                }
+                val label = if (preview) "试看片段（会员专享）$desc" else "${desc} MP4"
+                variants.add(VideoVariant(quality = label, bitrate = q, url = u))
+            }
+        }
+
+        if (variants.isEmpty()) throw ParseException("未能获取正片流（会员专享或风控限制）")
+        val title = (seasonTitle + (if (epTitle.isNotBlank()) " $epTitle" else "")).take(60)
+        return ParseResult(
+            tweetUrl = originLink,
+            title = title,
+            author = result.optJSONObject("up_info")?.optString("uname", "").orEmpty(),
+            thumbnailUrl = pic,
+            posterUrl = pic,
+            durationMs = if (preview) previewMs else ep.optLong("duration", 0L),
+            variants = variants,
+            mediaId = "ep$epId",
+            videoCovers = listOfNotNull(pic),
+        )
     }
 
     // ── 视频流程 ────────────────────────────────────────────────
@@ -108,6 +200,23 @@ object BilibiliParser {
         if (cid <= 0) throw ParseException("未能确定视频 cid")
 
         val variants = mutableListOf<VideoVariant>()
+
+        // 第一优先：try_look DASH（yt-dlp/BBDown 同款免登录方案，最高 1080P）
+        // 非 WBI 老接口 + try_look=1 + fnval=4048：匿名可拿 DASH 视频档 [16,32,64,80]
+        try {
+            val json = getJson(
+                "https://api.bilibili.com/x/player/playurl" +
+                    "?bvid=$bvid&cid=$cid&qn=80&fnval=4048&fnver=0&fourk=1&try_look=1",
+                REFERER, buvid(),
+            )
+            if (json.optInt("code") == 0) {
+                dashVariant(json.optJSONObject("data")?.optJSONObject("dash"))
+                    ?.takeIf { it.bitrate > 20_000_000 + 32 } // 只在比 MP4 档更高时才有意义
+                    ?.let { variants.add(it) }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "try_look DASH 获取失败：${e.message}")
+        }
 
         // 两档 MP4 直链（durl）：720P 主档 + 360P 流畅档（未登录上限即 720P）
         for (highQuality in listOf(true, false)) {
@@ -298,6 +407,50 @@ object BilibiliParser {
         (parsed.optJSONArray("pictures")?.length() ?: 0) > 0 || parsed.optString("bvid").isNotBlank()
 
     // ── 公用 ────────────────────────────────────────────────────
+
+    /**
+     * 从 dash JSON 选流：视频取最高 qn（同档优先 AVC codecid=7 保证兼容性），
+     * 音频取最高码率。返回 VideoVariant（audioUrl 非空 → 走合成链路）。
+     */
+    private fun dashVariant(dash: JSONObject?): VideoVariant? {
+        if (dash == null) return null
+        val vids = dash.optJSONArray("video") ?: return null
+        if (vids.length() == 0) return null
+        var best: JSONObject? = vids.optJSONObject(0)
+        for (i in 1 until vids.length()) {
+            val cand = vids.optJSONObject(i) ?: continue
+            val b = best ?: continue
+            val better = (cand.optInt("id", 0) > b.optInt("id", 0)) ||
+                (cand.optInt("id", 0) == b.optInt("id", 0) &&
+                    cand.optInt("codecid", 0) == 7 && b.optInt("codecid", 0) != 7)
+            if (better) best = cand
+        }
+        val b = best ?: return null
+        val vUrl = b.optString("baseUrl").ifBlank { b.optString("base_url") }
+        if (vUrl.isBlank()) return null
+        val auds = dash.optJSONArray("audio")
+        val aUrl = if (auds != null && auds.length() > 0) {
+            var aBest: JSONObject? = auds.optJSONObject(0)
+            for (i in 1 until auds.length()) {
+                val c = auds.optJSONObject(i) ?: continue
+                if (c.optLong("bandwidth", 0) > (aBest?.optLong("bandwidth", 0) ?: 0)) aBest = c
+            }
+            aBest?.optString("baseUrl")?.ifBlank { aBest?.optString("base_url") }
+        } else null
+        val qn = b.optInt("id", 0)
+        val desc = when (qn) {
+            80 -> "1080P 高清"
+            74 -> "720P60"
+            64 -> "720P 高清"
+            else -> "${qn}P"
+        }
+        return VideoVariant(
+            quality = "$desc DASH",
+            bitrate = 20_000_000 + qn,
+            url = vUrl,
+            audioUrl = aUrl,
+        )
+    }
 
     /** b23.tv 短链跟随 302（HttpURLConnection 逐跳跟随） */
     private fun resolveLink(link: String): String {

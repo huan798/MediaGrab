@@ -49,7 +49,7 @@ object XhsParser {
         val url = resolveLink(link.trim())
         val json = withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { cont ->
-                engine.parse(context, url, DESKTOP_UA, JS_EXTRACT, ::accept) { result ->
+                engine.parse(context, url, MOBILE_UA, JS_EXTRACT, ::accept) { result ->
                     if (cont.isActive) cont.resumeWith(Result.success(result))
                 }
             }
@@ -57,7 +57,11 @@ object XhsParser {
         mapResult(link, url, json)
     }
 
-    /** 短链 xhslink.com 跟随 302 拿落地页完整地址（保留 xsec_token 参数） */
+    /**
+     * 短链 xhslink.com 跟随 302 拿落地页完整地址（保留 xsec_token 参数）。
+     * 注意：必须全程用移动端 UA —— 桌面 UA 访问 /discovery/item 会被服务端
+     * 再 302 到 /login，把登录页地址交给 WebView 导致解析超时。
+     */
     private fun resolveLink(link: String): String {
         var url = link
         val m = Regex("https?://[^\\s\\u4e00-\\u9fff]+").find(url)
@@ -74,7 +78,7 @@ object XhsParser {
                     val conn = URL(current).openConnection() as HttpURLConnection
                     conn.requestMethod = "GET"
                     conn.instanceFollowRedirects = false
-                    conn.setRequestProperty("User-Agent", DESKTOP_UA)
+                    conn.setRequestProperty("User-Agent", MOBILE_UA)
                     conn.connectTimeout = 15000
                     conn.readTimeout = 15000
                     conn.connect()
@@ -172,32 +176,53 @@ object XhsParser {
 
     // ── 常量与提取脚本 ──────────────────────────────────────────
 
-    private const val DESKTOP_UA =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    /**
+     * 移动端 UA 是免登录成败的关键（GitHub 多项目实测结论）：
+     * 同一短链，桌面 UA 无 Cookie → 服务端 302 到 /login 登录页空壳；
+     * 移动 UA → 200 完整 SSR 笔记页（__INITIAL_STATE__ 含全部媒体数据）。
+     */
+    private const val MOBILE_UA =
+        "Mozilla/5.0 (Linux; Android 14; M2012K11AC Build/UKQ1.230917.001; wv) " +
+            "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.0.0 Mobile Safari/537.36"
 
-    /** JS：读取 window.__INITIAL_STATE__ 的笔记数据 */
+    /** JS：读取 window.__INITIAL_STATE__ 的笔记数据（PC 版 + 移动版 H5 双路径兼容） */
         private const val JS_EXTRACT = """
             (function(){
                 var out = { found: false };
                 try {
+                    // CDN 直链统一升级 https：masterUrl/imageList 常返回 http://，
+                    // Android 9+ 明文流量被系统拦截，https 实测 CDN 完全支持
+                    var sec = function(u) { return u ? String(u).replace('http://', 'https://') : u; };
+                    if (location.href.indexOf('/login') > -1) {
+                        out.error = '小红书跳转登录页（风控），请稍后重试或换链接';
+                        return JSON.stringify(out);
+                    }
                     var st = window.__INITIAL_STATE__;
-                    var map = st && st.note && st.note.noteDetailMap;
-                    if (!map) return JSON.stringify(out);
-                    var node = null;
-                    var cur = st.note.currentNoteId || '';
-                    if (cur && map[cur] && map[cur].note) node = map[cur];
-                    if (!node) {
-                        for (var k in map) {
-                            if (map[k] && map[k].note && map[k].note.noteId) { node = map[k]; break; }
+                    if (!st) return JSON.stringify(out);
+                    var n = null;
+                    // 路径1：PC 桌面版 note.noteDetailMap[id].note
+                    var map = st.note && st.note.noteDetailMap;
+                    if (map) {
+                        var cur = st.note.currentNoteId || st.note.firstNoteId || '';
+                        if (cur && map[cur] && map[cur].note) n = map[cur].note;
+                        if (!n) {
+                            for (var k in map) {
+                                if (map[k] && map[k].note && map[k].note.noteId) { n = map[k].note; break; }
+                            }
                         }
                     }
-                    if (!node || !node.note) return JSON.stringify(out);
-                    var n = node.note;
+                    // 路径2：移动版 H5 noteData.data.noteData
+                    if (!n && st.noteData && st.noteData.data && st.noteData.data.noteData) {
+                        n = st.noteData.data.noteData;
+                    }
+                    if (!n) return JSON.stringify(out);
+                    var hasData = (n.imageList && n.imageList.length) ||
+                                  (n.video && n.video.media) || n.noteId;
+                    if (!hasData) return JSON.stringify(out);
                     out.found = true;
-                    out.noteId = n.noteId || cur || '';
-                    out.title = (n.title || n.desc || '').substring(0, 80);
-                    out.author = n.user ? (n.user.nickname || '') : '';
+                    out.noteId = n.noteId || '';
+                    out.title = ((n.title || n.desc || '') + '').substring(0, 80);
+                    out.author = n.user ? (n.user.nickname || n.user.nickName || '') : '';
                     out.duration = n.video && n.video.capa ? (n.video.capa.duration || 0) : 0;
                     var imgs = [];
                     if (n.imageList) {
@@ -207,10 +232,10 @@ object XhsParser {
                             if (!u && im.infoList && im.infoList.length) {
                                 u = im.infoList[im.infoList.length - 1].url || '';
                             }
-                            var item = { url: u, w: im.width || 0, h: im.height || 0,
+                            var item = { url: sec(u), w: im.width || 0, h: im.height || 0,
                                          live: !!im.livePhoto, liveUrl: '' };
                             if (im.stream && im.stream.h264 && im.stream.h264.length) {
-                                item.liveUrl = im.stream.h264[0].masterUrl || '';
+                                item.liveUrl = sec(im.stream.h264[0].masterUrl) || '';
                             }
                             imgs.push(item);
                         }
@@ -228,10 +253,13 @@ object XhsParser {
                             }
                             return best.masterUrl || best.videoUrl || '';
                         };
-                        out.videoUrl = pick(s.h264) || pick(s.h265) || s.masterUrl || '';
-                        if (n.video.image) out.cover = n.video.image.firstUrl || '';
+                        out.videoUrl = sec(pick(s.h264)) || sec(pick(s.h265)) || sec(s.masterUrl) || '';
+                        if (n.video.image) out.cover = sec(n.video.image.firstUrl) || '';
                     }
-                    // 封面兜底：第一张图
+                    // 封面兜底：第一张图 / cover 字段
+                    if (!out.cover && n.cover && (n.cover.urlDefault || n.cover.url)) {
+                        out.cover = sec(n.cover.urlDefault || n.cover.url);
+                    }
                     if (!out.cover && imgs.length) out.cover = imgs[0].url;
                 } catch(e) { out.err = String(e && e.message || e); }
                 return JSON.stringify(out);

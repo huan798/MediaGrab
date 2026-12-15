@@ -27,8 +27,13 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class WebStateEngine(private val timeoutMs: Long = 30_000) {
 
+    private companion object {
+        const val TAG = "WebStateEngine"
+    }
+
     private val active = AtomicBoolean(false)
     private var pendingCb: ((String) -> Unit)? = null
+    private var lastRaw: String = ""
 
     /**
      * 加载 url 并轮询执行 js 脚本（脚本应 return 一段 JSON 字符串），
@@ -90,6 +95,14 @@ class WebStateEngine(private val timeoutMs: Long = 30_000) {
                     return scheme != "http" && scheme != "https"
                 }
 
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    android.util.Log.i(TAG, "onPageFinished: $url")
+                }
+
+                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                    android.util.Log.i(TAG, "url -> $url")
+                }
+
                 override fun onRenderProcessGone(
                     view: WebView?,
                     detail: RenderProcessGoneDetail?,
@@ -104,14 +117,37 @@ class WebStateEngine(private val timeoutMs: Long = 30_000) {
             fun poll() {
                 if (!active.get() || !alive) return
                 if (pollTick++ > maxTicks) {
+                    android.util.Log.w(TAG, "超时：$lastRaw")
                     fail("页面加载超时（内容可能需要登录后查看）")
                     return
                 }
                 wv?.evaluateJavascript(js) { raw ->
                     if (!active.get() || !alive) return@evaluateJavascript
+                    if (pollTick % 10 == 0) {
+                        lastRaw = raw?.take(300).orEmpty()
+                        android.util.Log.d(TAG, "poll#$pollTick raw=${raw?.take(300)}")
+                    }
+                    // evaluateJavascript 对 JS 字符串返回值给出的是「字符串字面量」
+                    // （带外层引号与转义），需先还原为 JSON 文本再解析
                     val parsed = raw
                         ?.takeIf { it != "null" && it.isNotBlank() && it.length > 2 }
-                        ?.let { runCatching { JSONObject(it) }.getOrNull() }
+                        ?.let { r ->
+                            runCatching {
+                                when (val v = org.json.JSONTokener(r).nextValue()) {
+                                    is JSONObject -> v
+                                    is String -> JSONObject(v)
+                                    else -> null
+                                }
+                            }.getOrNull()
+                        }
+                    if (parsed != null) {
+                        // 提取脚本给出明确错误（如登录墙/风控）→ 提前结束，不干等超时
+                        val err = parsed.optString("error", "")
+                        if (err.isNotEmpty()) {
+                            finish(parsed.toString())
+                            return@evaluateJavascript
+                        }
+                    }
                     if (parsed != null && parsed.optBoolean("found") && accept(parsed)) {
                         finish(parsed.toString())
                     } else {

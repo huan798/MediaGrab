@@ -546,7 +546,7 @@ fun MainScreen(
         val ids = mutableListOf<Long>()
         val files = mutableListOf<HistoryFile>()
         for (dv in downloadVariants) {
-            ids += VideoDownloader.download(context, mediaId, dv, platform = platform, title = result.title)
+            ids += VideoDownloader.downloadIds(context, mediaId, dv, platform = platform, title = result.title)
             files += HistoryFile(
                 VideoDownloader.videoFileName(result.title, mediaId, dv.quality, platform),
                 "Movies/XVideoDownloader",

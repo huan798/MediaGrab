@@ -1,11 +1,19 @@
 package com.xvideo.downloader.download
 
 import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.Context
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
 import com.xvideo.downloader.parser.PhotoItem
 import com.xvideo.downloader.parser.VideoVariant
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.io.File
 
 /**
@@ -38,6 +46,9 @@ sealed interface DlStatus {
  * - App 内卡片同步显示进度
  */
 object VideoDownloader {
+
+    /** DASH 合并监听协程域（与 UI 生命周期解耦，后台完成合成入库） */
+    private val mergeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
      * 文件名净化：去除文件系统非法字符与 URI 特殊字符（# 会被 DownloadManager
@@ -114,6 +125,120 @@ object VideoDownloader {
             setAllowedOverRoaming(false)
         }
         return dm.enqueue(request)
+    }
+
+    /**
+     * 统一下载入口：普通单文件直下；DASH（audioUrl 非空）双流下载后无损合成入库。
+     * 返回 DownloadManager 任务 id 列表（UI 进度聚合用）。
+     */
+    fun downloadIds(
+        context: Context, mediaId: String, variant: VideoVariant,
+        platform: String = "X", title: String = "",
+    ): List<Long> =
+        if (variant.audioUrl.isNullOrBlank()) {
+            listOf(download(context, mediaId, variant, platform, title))
+        } else {
+            downloadDash(context, mediaId, variant, platform, title)
+        }
+
+    /**
+     * DASH 双流下载：视频流 + 音频流分别用系统 DownloadManager 下到
+     * 应用专属目录（免权限），完成后 MediaExtractor/MediaMuxer 无损合成，
+     * 经 MediaStore 入库到 Movies/XVideoDownloader/（与普通视频同一目录），临时文件清理。
+     */
+    private fun downloadDash(
+        context: Context, mediaId: String, variant: VideoVariant,
+        platform: String, title: String,
+    ): List<Long> {
+        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val ts = System.currentTimeMillis()
+        val dashDir = File(context.getExternalFilesDir(null), "dash").apply { mkdirs() }
+        val vFile = File(dashDir, "${ts}_v.m4s")
+        val aFile = File(dashDir, "${ts}_a.m4s")
+        val finalName = videoFileName(title, mediaId, variant.quality, platform)
+
+        fun partRequest(url: String, file: File, label: String): Long =
+            dm.enqueue(
+                DownloadManager.Request(Uri.parse(url)).apply {
+                    setTitle("$finalName · $label")
+                    setDescription("分轨下载（完成后自动合成）")
+                    setMimeType("application/octet-stream")
+                    applyPlatformHeaders(platform)
+                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
+                    setDestinationUri(Uri.fromFile(file))
+                    setAllowedOverMetered(true)
+                    setAllowedOverRoaming(false)
+                },
+            )
+
+        val vId = partRequest(variant.url, vFile, "视频轨")
+        val aId = partRequest(variant.audioUrl!!, aFile, "音频轨")
+
+        mergeScope.launch {
+            // 等待两轨完成（上限 40 分钟，2s 轮询）
+            val deadline = System.currentTimeMillis() + 40 * 60_000L
+            var ok = false
+            while (System.currentTimeMillis() < deadline) {
+                val s = queryStatus(context, listOf(vId, aId))
+                if (s is DlStatus.Done) { ok = true; break }
+                if (s is DlStatus.Error) break
+                kotlinx.coroutines.delay(2_000)
+            }
+            if (!ok) {
+                // 失败兜底：能用一轨就用一轨（视频轨单流本身也是完整 fMP4，可直接播放）
+                if (vFile.length() > 0) contributeToGallery(context, vFile, finalName)
+                vFile.delete(); aFile.delete()
+                return@launch
+            }
+            val outFile = File(dashDir, "${ts}_out.mp4")
+            val merged = DashMuxer.remux(vFile.absolutePath, aFile.absolutePath, outFile.absolutePath)
+            if (merged && outFile.length() > 0) {
+                contributeToGallery(context, outFile, finalName)
+            } else {
+                // 合成失败降级：只入库视频轨
+                if (vFile.length() > 0) contributeToGallery(context, vFile, finalName)
+            }
+            vFile.delete(); aFile.delete(); outFile.delete()
+        }
+        return listOf(vId, aId)
+    }
+
+    /**
+     * 把合成好的文件入库到 Movies/XVideoDownloader/：
+     * Android 10+ 走 MediaStore 贡献（scoped storage 合规路径）；
+     * 9 及以下直接写公共目录。入库后触发媒体扫描。
+     */
+    private fun contributeToGallery(context: Context, src: File, finalName: String) {
+        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+        val target = File(dir, "XVideoDownloader/$finalName")
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val resolver = context.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Video.Media.DISPLAY_NAME, finalName)
+                    put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                    put(
+                        MediaStore.Video.Media.RELATIVE_PATH,
+                        Environment.DIRECTORY_MOVIES + "/XVideoDownloader",
+                    )
+                }
+                val uri = resolver.insert(
+                    MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                    values,
+                ) ?: return
+                resolver.openOutputStream(uri)?.use { out ->
+                    src.inputStream().use { it.copyTo(out) }
+                } ?: return
+            } else {
+                target.parentFile?.mkdirs()
+                if (target.exists()) target.delete()
+                src.copyTo(target, overwrite = true)
+            }
+            MediaScannerConnection.scanFile(
+                context, arrayOf(target.absolutePath), arrayOf("video/mp4"), null,
+            )
+        } catch (_: Exception) {
+        }
     }
 
     /** 下载单张静态图片（原图），保存到 公共 Pictures/XVideoDownloader/ 目录 */
