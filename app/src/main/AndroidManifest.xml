@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- 常驻通知快捷入口（Android 13+ 运行时申请） -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- MIUI 上该 action 会直达安全中心「省电策略」页，原生 Android 上弹出忽略电池优化确认 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- DownloadManager 写公共目录在 API 29+ 不再需要，但老设备（API 26-28）需要 -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"

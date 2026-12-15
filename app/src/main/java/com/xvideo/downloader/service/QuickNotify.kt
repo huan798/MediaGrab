@@ -28,11 +28,16 @@ object QuickNotify {
     private const val CHANNEL_IDLE = "quick_entry"
 
     /**
-     * 识别态 channel：重要性 HIGH → 系统以横幅（heads-up）形式从顶部弹出，
-     * 静音无振动。id 带 v2：旧版本 DEFAULT 通道重要性创建后不可改，直接换新。
+     * 识别态 channel：重要性 HIGH → 横幅弹出（heads-up）。
+     * MIUI 注意事项（社区实测结论）：
+     * 1. channel 必须带声音/振动——MIUI 会抑制完全静音通知的横幅弹出
+     * 2. MIUI 的「悬浮通知」开关默认关闭且代码无法开启，需引导用户手动开
+     *    （设置页跳转用 CHANNEL_HIT_ID）
+     * id 带 v3：旧版本通道重要性创建后不可改，换新 id 才生效。
      */
-    private const val CHANNEL_HIT = "quick_entry_hit_v2"
-    private const val CHANNEL_HIT_LEGACY = "quick_entry_hit"
+    const val CHANNEL_HIT_ID = "quick_entry_hit_v3"
+    private val CHANNEL_HIT_LEGACY_IDS =
+        arrayOf("quick_entry_hit", "quick_entry_hit_v2")
 
     const val NOTIFICATION_ID = 1001
     private const val REQUEST_CODE = 10
@@ -61,12 +66,19 @@ object QuickNotify {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_IDLE, "快捷入口", NotificationManager.IMPORTANCE_MIN),
             )
-            // 清理旧版本 DEFAULT 通道
-            nm.deleteNotificationChannel(CHANNEL_HIT_LEGACY)
-            // 注意：channel 重要性创建后不可改，识别态固定走独立 HIGH channel
-            NotificationChannel(CHANNEL_HIT, "识别到链接", NotificationManager.IMPORTANCE_HIGH).apply {
-                setSound(null, null)
-                enableVibration(false)
+            // 清理旧版本通道
+            CHANNEL_HIT_LEGACY_IDS.forEach { nm.deleteNotificationChannel(it) }
+            // 识别态通道：HIGH + 声音/振动（MIUI 会抑制静音通知的横幅弹出）
+            NotificationChannel(CHANNEL_HIT_ID, "识别到链接", NotificationManager.IMPORTANCE_HIGH).apply {
+                val attrs = android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                setSound(
+                    android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION),
+                    attrs,
+                )
+                enableVibration(true)
             }.also { nm.createNotificationChannel(it) }
         }
         val pi = PendingIntent.getActivity(
@@ -76,13 +88,17 @@ object QuickNotify {
                 .putExtra("from_copy", true),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val builder = NotificationCompat.Builder(context, if (detected) CHANNEL_HIT else CHANNEL_IDLE)
+        val builder = NotificationCompat.Builder(context, if (detected) CHANNEL_HIT_ID else CHANNEL_IDLE)
             .setSmallIcon(R.drawable.ic_quick_download)
             .setOngoing(true)
             .setContentIntent(pi)
         if (detected) {
             builder.setContentTitle("已识别到复制的链接")
             builder.setContentText("点此自动解析并下载")
+            // MIUI 实测：不显式设 PRIORITY_HIGH/MAX 会被当 DEFAULT 处理，横幅不弹出
+            builder.setPriority(NotificationCompat.PRIORITY_MAX)
+            builder.setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            builder.setDefaults(NotificationCompat.DEFAULT_ALL)
         } else {
             builder.setContentTitle("点此解析剪贴板链接")
             builder.setContentText("从抖音/X 复制链接后，点这里快速解析下载")
