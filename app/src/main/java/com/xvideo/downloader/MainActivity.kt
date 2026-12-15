@@ -1,13 +1,22 @@
 package com.xvideo.downloader
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +52,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
@@ -51,17 +61,20 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -84,7 +97,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.lifecycle.Lifecycle
@@ -98,6 +115,7 @@ import com.xvideo.downloader.download.VideoDownloader
 import com.xvideo.downloader.parser.DouyinParser
 import com.xvideo.downloader.parser.TweetParser
 import com.xvideo.downloader.parser.VideoVariant
+import com.xvideo.downloader.service.CopyDetectService
 import com.xvideo.downloader.ui.BlobShape
 import com.xvideo.downloader.ui.HistoryScreen
 import com.xvideo.downloader.ui.VideoCard
@@ -112,6 +130,7 @@ private val Context.dataStore by preferencesDataStore(name = "settings")
 private val KEY_THEME = stringPreferencesKey("theme_mode")
 private val KEY_BACKEND = stringPreferencesKey("cobalt_backend")
 private val KEY_PARSED_HISTORY = stringPreferencesKey("parsed_history")
+private val KEY_QUICK_NOTIFY = booleanPreferencesKey("quick_notify_enabled")
 
 private suspend fun readThemeMode(context: Context): ThemeMode =
     context.dataStore.data.first()[KEY_THEME]
@@ -143,16 +162,75 @@ private suspend fun addParsedHistory(context: Context, urls: Collection<String>)
     }
 }
 
+private suspend fun readQuickNotify(context: Context): Boolean =
+    context.dataStore.data.first()[KEY_QUICK_NOTIFY] ?: true
+
+private suspend fun writeQuickNotify(context: Context, on: Boolean) {
+    context.dataStore.edit { it[KEY_QUICK_NOTIFY] = on }
+}
+
+private const val QUICK_NOTIFY_ID = 1001
+private const val QUICK_NOTIFY_CHANNEL = "quick_entry"
+
+/** 挂常驻通知「点此解析剪贴板链接」：抖音/X 复制链接后下拉通知栏一键跳回 */
+private fun ensureQuickNotification(context: Context) {
+    if (Build.VERSION.SDK_INT >= 33 &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+        != PackageManager.PERMISSION_GRANTED
+    ) return
+    val nm = NotificationManagerCompat.from(context)
+    if (Build.VERSION.SDK_INT >= 26) {
+        nm.createNotificationChannel(
+            NotificationChannel(QUICK_NOTIFY_CHANNEL, "快捷入口", NotificationManager.IMPORTANCE_MIN),
+        )
+    }
+    val pi = PendingIntent.getActivity(
+        context, 10,
+        Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+    val notification = NotificationCompat.Builder(context, QUICK_NOTIFY_CHANNEL)
+        .setSmallIcon(R.drawable.ic_quick_download)
+        .setContentTitle("点此解析剪贴板链接")
+        .setContentText("从抖音/X 复制链接后，点这里快速解析下载")
+        .setOngoing(true)
+        .setPriority(NotificationCompat.PRIORITY_MIN)
+        .setContentIntent(pi)
+        .build()
+    runCatching { nm.notify(QUICK_NOTIFY_ID, notification) }
+}
+
+private fun cancelQuickNotification(context: Context) {
+    NotificationManagerCompat.from(context).cancel(QUICK_NOTIFY_ID)
+}
+
+/** 悬浮提醒条/磁贴跳转进来：本次前台没发现链接时给出明确提示（单次标记） */
+private var pendingFromCopy = false
+
 class MainActivity : ComponentActivity() {
 
     // 分享进来的文本。launchMode=singleTask 时实例复用，后续分享经 onNewIntent 更新此状态，
     // 界面通过 LaunchedEffect(sharedText) 响应（不再像旧实现那样每次分享都新建任务）
     private val sharedTextState = mutableStateOf("")
 
+    private val notifPermLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         sharedTextState.value = extractSharedText(intent)
+        if (intent?.getBooleanExtra("from_copy", false) == true) pendingFromCopy = true
+
+        // Android 13+ 通知运行时权限（常驻快捷入口需要）
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        ensureQuickNotification(this)
 
         setContent {
             val activityContext = this
@@ -197,6 +275,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         // X 再次分享到本应用：复用同一实例，只更新状态触发解析
         sharedTextState.value = extractSharedText(intent)
+        if (intent.getBooleanExtra("from_copy", false)) pendingFromCopy = true
     }
 }
 
@@ -204,6 +283,169 @@ private fun extractSharedText(intent: Intent?): String =
     if (intent?.action == Intent.ACTION_SEND) {
         intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
     } else ""
+
+/**
+ * 设置面板：快捷下载入口。
+ * - 复制链接自动提醒：无障碍服务监听抖音/X 的复制提示 → 悬浮提醒 → 点击跳回自动解析
+ *   （Android 10 起后台读剪贴板被系统禁止，无障碍是被系统认可的正规路径之一）
+ * - 悬浮窗权限：悬浮提醒条的显示依赖
+ * - 常驻通知 / 快捷设置磁贴：无权限的兜底入口，点击跳回本应用自动读剪贴板
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsSheet(
+    quickNotifyOn: Boolean,
+    onQuickNotifyChange: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    var accessibilityOn by remember { mutableStateOf(CopyDetectService.isRunning) }
+    var overlayOn by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    // 从系统设置页返回时刷新授权状态
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_RESUME) {
+                accessibilityOn = CopyDetectService.isRunning
+                overlayOn = Settings.canDrawOverlays(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+        ) {
+            Text(
+                "快捷下载入口",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "从抖音/X 复制链接后，更快地跳回本应用解析下载",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(16.dp))
+
+            // ① 复制链接自动提醒（无障碍）
+            SettingRow(
+                title = "复制链接自动提醒",
+                desc = "在抖音/X 里复制链接后弹出悬浮提醒，点一下自动解析。需在系统设置中开启无障碍（仅监听复制提示，不读取其他内容）。",
+                status = if (accessibilityOn) "已开启" else "未开启",
+                enabled = accessibilityOn,
+            )
+            if (!accessibilityOn) {
+                ActionButton("去开启无障碍服务") {
+                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+
+            // ② 悬浮窗权限（悬浮提醒条的显示依赖）
+            SettingRow(
+                title = "悬浮窗权限",
+                desc = "悬浮提醒条的显示依赖此权限；不开启则复制后不会出现提醒条。",
+                status = if (overlayOn) "已授权" else "未授权",
+                enabled = overlayOn,
+            )
+            if (!overlayOn) {
+                ActionButton("去授权悬浮窗") {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            android.net.Uri.parse("package:${context.packageName}"),
+                        ),
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+
+            // ③ 常驻通知（无需权限引导，仅 Android 13+ 通知权限）
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "常驻通知入口",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        "下拉通知栏点「点此解析剪贴板链接」一键跳回（复制后两步）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = quickNotifyOn, onCheckedChange = onQuickNotifyChange)
+            }
+            Spacer(Modifier.height(12.dp))
+
+            // ④ 快捷设置磁贴（说明性条目）
+            SettingRow(
+                title = "快捷设置磁贴",
+                desc = "下拉快捷设置面板 → 编辑 → 添加「视频下载」磁贴，点击即解析剪贴板链接。",
+                status = "无需授权",
+                enabled = true,
+            )
+        }
+    }
+}
+
+/** 设置面板里的一行：标题 + 说明 + 右侧状态 pill */
+@Composable
+private fun SettingRow(
+    title: String,
+    desc: String,
+    status: String,
+    enabled: Boolean,
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                desc,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = if (enabled) MaterialTheme.colorScheme.primaryContainer
+            else MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) {
+            Text(
+                status,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (enabled) MaterialTheme.colorScheme.onPrimaryContainer
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
+    }
+}
+
+/** 设置面板里的引导按钮 */
+@Composable
+private fun ActionButton(text: String, onClick: () -> Unit) {
+    Spacer(Modifier.height(8.dp))
+    FilledTonalButton(onClick = onClick) { Text(text) }
+}
 
 /** 单条解析卡片的状态 */
 sealed interface CardState {
@@ -234,6 +476,8 @@ fun MainScreen(
     var cards by remember { mutableStateOf<List<CardState>>(emptyList()) }
     var parsing by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var quickNotifyOn by remember { mutableStateOf(true) }
     var parsedHistory by remember { mutableStateOf(setOf<String>()) }
     var historyLoaded by remember { mutableStateOf(false) }
 
@@ -385,7 +629,15 @@ fun MainScreen(
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val text = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
         val found = extractUrls(text).firstOrNull()
-        if (found == null) return
+        if (found == null) {
+            // 从悬浮提醒条/磁贴跳转进来但剪贴板里没有链接：给明确反馈
+            if (pendingFromCopy) {
+                pendingFromCopy = false
+                scope.launch { snackbarHostState.showSnackbar("剪贴板中没有可下载的链接") }
+            }
+            return
+        }
+        pendingFromCopy = false
         // 双重去重：本会话已加过 → 跳过；历史上自动解析过（含失败）→ 跳过。
         // 注意：这里必须直接读状态变量（即时生效）——rememberUpdatedState 要等重组
         // 才更新，在 LaunchedEffect 里同步调用会读到旧值，冷启动去重就会失效。
@@ -398,7 +650,7 @@ fun MainScreen(
             }
             startParse(listOf(found))
             scope.launch {
-                snackbarHostState.showSnackbar("已自动解析剪贴板里的 X 链接")
+                snackbarHostState.showSnackbar("已自动解析剪贴板里的链接")
             }
         }
     }
@@ -445,6 +697,24 @@ fun MainScreen(
         return
     }
 
+    // 设置面板（快捷下载入口）
+    LaunchedEffect(showSettings) {
+        if (showSettings) quickNotifyOn = readQuickNotify(context)
+    }
+    if (showSettings) {
+        SettingsSheet(
+            quickNotifyOn = quickNotifyOn,
+            onQuickNotifyChange = { on ->
+                quickNotifyOn = on
+                scope.launch {
+                    writeQuickNotify(context, on)
+                    if (on) ensureQuickNotification(context) else cancelQuickNotification(context)
+                }
+            },
+            onDismiss = { showSettings = false },
+        )
+    }
+
     // 下载进度轮询
     LaunchedEffect(Unit) {
         while (isActive) {
@@ -479,6 +749,10 @@ fun MainScreen(
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.weight(1f))
+                // 设置：快捷下载入口（复制提醒无障碍/悬浮窗/常驻通知/磁贴）
+                IconButton(onClick = { showSettings = true }) {
+                    Icon(Icons.Filled.Settings, contentDescription = "设置")
+                }
                 // 下载历史：查看之前发起的下载任务
                 IconButton(onClick = { showHistory = true }) {
                     Icon(Icons.Filled.History, contentDescription = "下载历史")

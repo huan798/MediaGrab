@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">X视频下载器</string>
+    <string name="accessibility_label">X视频下载器 · 复制链接提醒</string>
+    <string name="accessibility_desc">检测到抖音、X 等应用复制链接后悬浮提醒，点击跳回本应用自动解析下载。仅监听复制提示，不读取其他内容。</string>
 </resources>

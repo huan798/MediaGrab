@@ -3,6 +3,10 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 悬浮提醒条：无障碍检测到复制链接后显示「点此下载」提醒（设置里可引导授权） -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- 常驻通知快捷入口（Android 13+ 运行时申请） -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- DownloadManager 写公共目录在 API 29+ 不再需要，但老设备（API 26-28）需要 -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
@@ -40,5 +44,31 @@
             android:name=".DebugClipboardReceiver"
             android:exported="true"
             tools:ignore="ExportedReceiver" />
+
+        <!-- 复制链接提醒（无障碍）：检测抖音/X 等复制提示 → 悬浮提醒 → 点击跳回本应用自动解析 -->
+        <service
+            android:name=".service.CopyDetectService"
+            android:exported="true"
+            android:label="@string/accessibility_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <!-- 快捷设置磁贴：下拉快捷面板点「视频下载」→ 跳转本应用解析剪贴板 -->
+        <service
+            android:name=".service.QuickDownloadTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_quick_download"
+            android:label="视频下载"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>
