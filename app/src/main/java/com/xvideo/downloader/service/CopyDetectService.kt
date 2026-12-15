@@ -1,8 +1,10 @@
 package com.xvideo.downloader.service
 
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -84,9 +86,9 @@ class CopyDetectService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || event.eventType != AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) return
-        Log.d(TAG, "收到通知事件（来源=${event.packageName}）")
         val cd = event.contentDescription?.toString().orEmpty()
         val text = event.text?.joinToString(" ").orEmpty() + " " + cd
+        Log.d(TAG, "收到通知事件（来源=${event.packageName}，文本=[$text]）")
         // 覆盖抖音「链接已复制/复制成功」、X「Link copied」等文案
         val hit = text.contains("复制") || text.contains("拷贝") || text.contains("copied", ignoreCase = true)
         if (!hit) return
@@ -103,10 +105,6 @@ class CopyDetectService : AccessibilityService() {
 
     /** 悬浮提醒条：底部居中，点击跳转本应用，6 秒自动消失 */
     private fun showFloatingBar() {
-        if (!Settings.canDrawOverlays(this)) {
-            Log.w(TAG, "未授予悬浮窗权限，无法显示提醒")
-            return
-        }
         removeFloatingBar()
         val wm = getSystemService(WINDOW_SERVICE) as WindowManager
         val density = resources.displayMetrics.density
@@ -126,11 +124,15 @@ class CopyDetectService : AccessibilityService() {
             elevation = dp(4).toFloat()
         }
 
+        // 关键：用 TYPE_ACCESSIBILITY_OVERLAY（无障碍服务专属悬浮层），
+        // 不需要悬浮窗权限，且不受 MIUI 对第三方应用后台悬浮窗的限制。
+        // 普通 TYPE_APPLICATION_OVERLAY 在 MIUI 上 addView 成功但经常不渲染。
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL

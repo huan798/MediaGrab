@@ -259,14 +259,12 @@ private fun SettingsSheet(
 ) {
     val context = LocalContext.current
     var accessibilityOn by remember { mutableStateOf(CopyDetectService.systemEnabled(context)) }
-    var overlayOn by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     // 从系统设置页返回时刷新授权状态
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, e ->
             if (e == Lifecycle.Event.ON_RESUME) {
                 accessibilityOn = CopyDetectService.systemEnabled(context)
-                overlayOn = Settings.canDrawOverlays(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
@@ -296,32 +294,13 @@ private fun SettingsSheet(
             // ① 复制链接自动提醒（无障碍）
             SettingRow(
                 title = "复制链接自动提醒",
-                desc = "在抖音/X 里复制链接后弹出悬浮提醒，点一下自动解析。需在系统设置中开启无障碍（仅监听复制提示，不读取其他内容）。",
+                desc = "在抖音/X 里复制链接后弹出悬浮提醒并更新通知栏，点一下自动解析。需在系统设置中开启无障碍（仅监听复制提示，不读取其他内容）。注意：重装应用后需重新开启。",
                 status = if (accessibilityOn) "已开启" else "未开启",
                 enabled = accessibilityOn,
             )
             if (!accessibilityOn) {
                 ActionButton("去开启无障碍服务") {
                     context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-
-            // ② 悬浮窗权限（悬浮提醒条的显示依赖）
-            SettingRow(
-                title = "悬浮窗权限",
-                desc = "悬浮提醒条的显示依赖此权限；不开启则复制后不会出现提醒条。",
-                status = if (overlayOn) "已授权" else "未授权",
-                enabled = overlayOn,
-            )
-            if (!overlayOn) {
-                ActionButton("去授权悬浮窗") {
-                    context.startActivity(
-                        Intent(
-                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            android.net.Uri.parse("package:${context.packageName}"),
-                        ),
-                    )
                 }
             }
             Spacer(Modifier.height(12.dp))
