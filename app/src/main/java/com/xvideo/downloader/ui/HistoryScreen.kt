@@ -475,11 +475,6 @@ private fun DeleteChoiceDialog(
                     destructive = true,
                     onClick = onOption2,
                 )
-                Spacer(Modifier.height(6.dp))
-                TextButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.align(Alignment.End),
-                ) { Text("取消") }
             }
         },
         confirmButton = {},
