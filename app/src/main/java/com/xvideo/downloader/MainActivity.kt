@@ -95,6 +95,7 @@ import com.xvideo.downloader.download.DownloadUi
 import com.xvideo.downloader.download.HistoryEntry
 import com.xvideo.downloader.download.HistoryFile
 import com.xvideo.downloader.download.VideoDownloader
+import com.xvideo.downloader.parser.DouyinParser
 import com.xvideo.downloader.parser.TweetParser
 import com.xvideo.downloader.parser.VideoVariant
 import com.xvideo.downloader.ui.BlobShape
@@ -251,7 +252,13 @@ fun MainScreen(
         setCard(
             url,
             try {
-                CardState.Success(url, TweetParser.parse(url, backend))
+                // 按平台分流：抖音走 WebView 解析（串行排队），其余走 X 多通道并行
+                val result = if (DouyinParser.isDouyinLink(url)) {
+                    DouyinParser.parse(context, url)
+                } else {
+                    TweetParser.parse(url, backend)
+                }
+                CardState.Success(url, result)
             } catch (e: Exception) {
                 android.util.Log.e("XVD", "parse failed for $url", e)
                 CardState.Failed(url, e.message ?: "解析失败")
@@ -290,23 +297,32 @@ fun MainScreen(
         val hasVideo = result.variants.isNotEmpty()
         val photos = result.photos
         if (!hasVideo && photos.isEmpty()) return
-        val tweetId = TweetParser.extractTweetId(card.url) ?: "media"
+        // 平台感知：抖音作品用「抖音」前缀文件名 + CDN 专用请求头，同一保存目录
+        val isDouyin = DouyinParser.isDouyinLink(card.url)
+        val mediaId = if (isDouyin) {
+            DouyinParser.extractMediaId(card.url) ?: "douyin"
+        } else {
+            TweetParser.extractTweetId(card.url) ?: "media"
+        }
         val v = if (hasVideo) (variant ?: result.variants.maxByOrNull { it.bitrate }!!) else null
         val ids = mutableListOf<Long>()
         val files = mutableListOf<HistoryFile>()
         if (v != null) {
-            ids += VideoDownloader.download(context, tweetId, v)
+            ids += VideoDownloader.download(context, mediaId, v, douyin = isDouyin)
             files += HistoryFile(
-                VideoDownloader.videoFileName(tweetId, v.quality),
+                VideoDownloader.videoFileName(mediaId, v.quality, isDouyin),
                 "Movies/XVideoDownloader",
             )
         }
         if (photos.isNotEmpty()) {
             ids += VideoDownloader.downloadPhotos(
-                context, tweetId, photos.mapIndexed { i, p -> i to p },
+                context, mediaId, photos.mapIndexed { i, p -> i to p }, douyin = isDouyin,
             )
             files += photos.mapIndexed { i, p ->
-                HistoryFile(VideoDownloader.photoFileName(tweetId, i, p.url), "Pictures/XVideoDownloader")
+                HistoryFile(
+                    VideoDownloader.photoFileName(mediaId, i, p.url, isDouyin),
+                    "Pictures/XVideoDownloader",
+                )
             }
         }
         val quality = when {
@@ -607,46 +623,22 @@ fun MainScreen(
                                 result = card.result,
                                 download = card.download,
                                 onDownload = { variant ->
-                                    val tweetId =
-                                        TweetParser.extractTweetId(card.url) ?: "video"
-                                    val id = VideoDownloader.download(context, tweetId, variant)
-                                    recordHistory(
-                                        HistoryEntry(
-                                            ids = listOf(id),
-                                            title = urlLabel(card.url),
-                                            quality = variant.quality,
-                                            time = System.currentTimeMillis(),
-                                            location = "Movies/XVideoDownloader",
-                                            kind = "video",
-                                            mediaUrl = variant.url,
-                                            thumbUrl = card.result.posterUrl.orEmpty(),
-                                            files = listOf(
-                                                HistoryFile(
-                                                    VideoDownloader.videoFileName(tweetId, variant.quality),
-                                                    "Movies/XVideoDownloader",
-                                                )
-                                            ),
-                                        )
-                                    )
-                                    setCard(
-                                        card.url,
-                                        card.copy(
-                                            download = DownloadUi(
-                                                id, variant.quality, DlStatus.Running(0),
-                                                location = "Movies/XVideoDownloader",
-                                            )
-                                        ),
-                                    )
+                                    // 单视频下载：复用统一下载逻辑（平台感知）
+                                    downloadCard(card, variant)
                                 },
                                 onDownloadEverything = { variant ->
                                     // 混合推文一键下载全部：选中画质视频 + 全部图片
                                     downloadCard(card, variant)
                                 },
                                 onDownloadPhoto = { photo, index ->
-                                    val tweetId =
+                                    val isDouyin = DouyinParser.isDouyinLink(card.url)
+                                    val mediaId = if (isDouyin) {
+                                        DouyinParser.extractMediaId(card.url) ?: "douyin"
+                                    } else {
                                         TweetParser.extractTweetId(card.url) ?: "photo"
+                                    }
                                     val id = VideoDownloader.downloadPhoto(
-                                        context, tweetId, index, photo
+                                        context, mediaId, index, photo, douyin = isDouyin
                                     )
                                     recordHistory(
                                         HistoryEntry(
@@ -660,7 +652,7 @@ fun MainScreen(
                                             thumbUrl = photo.url,
                                             files = listOf(
                                                 HistoryFile(
-                                                    VideoDownloader.photoFileName(tweetId, index, photo.url),
+                                                    VideoDownloader.photoFileName(mediaId, index, photo.url, isDouyin),
                                                     "Pictures/XVideoDownloader",
                                                 )
                                             ),
@@ -809,13 +801,21 @@ private fun ThemeMode.next(): ThemeMode =
     ThemeMode.entries[(ordinal + 1) % ThemeMode.entries.size]
 
 private val URL_REGEX = Regex("https?://\\S+")
+private val BARE_DOUYIN_REGEX = Regex("v\\.douyin\\.com/[A-Za-z0-9_-]+")
 
-fun extractUrls(text: String): List<String> =
-    URL_REGEX.findAll(text)
+/** 支持平台：X/Twitter 与 抖音（后期持续扩充） */
+private fun isSupportedLink(url: String): Boolean =
+    url.contains("x.com") || url.contains("twitter.com") || url.contains("t.co") ||
+        url.contains("douyin.com") || url.contains("iesdouyin.com")
+
+fun extractUrls(text: String): List<String> {
+    val withProto = URL_REGEX.findAll(text)
         .map { it.value.trimEnd(',', '，', ')', '）', '"', '\'') }
-        .filter { it.contains("x.com") || it.contains("twitter.com") || it.contains("t.co") }
-        .toList()
-        .distinct()
+        .filter(::isSupportedLink)
+    // 抖音分享文本可能是不带协议的短链（v.douyin.com/xxx）
+    val bare = BARE_DOUYIN_REGEX.findAll(text).map { "https://${it.value}" }
+    return (withProto + bare).distinct().toList()
+}
 
 private fun urlLabel(url: String): String {
     val m = Regex("(?:x|twitter)\\.com/([^/]+)/status", RegexOption.IGNORE_CASE).find(url)
