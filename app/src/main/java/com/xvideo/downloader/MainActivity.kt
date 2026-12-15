@@ -107,6 +107,7 @@ import com.xvideo.downloader.download.HistoryFile
 import com.xvideo.downloader.download.VideoDownloader
 import com.xvideo.downloader.parser.BilibiliParser
 import com.xvideo.downloader.parser.DouyinParser
+import com.xvideo.downloader.parser.PinterestParser
 import com.xvideo.downloader.parser.TweetParser
 import com.xvideo.downloader.parser.VideoVariant
 import com.xvideo.downloader.parser.XhsParser
@@ -487,6 +488,7 @@ fun MainScreen(
                     DouyinParser.isDouyinLink(url) -> DouyinParser.parse(context, url)
                     BilibiliParser.isBilibiliLink(url) -> BilibiliParser.parse(context, url)
                     XhsParser.isXhsLink(url) -> XhsParser.parse(context, url)
+                    PinterestParser.isPinterestLink(url) -> PinterestParser.parse(context, url)
                     else -> TweetParser.parse(url, backend)
                 }
                 CardState.Success(url, result)
@@ -1071,13 +1073,15 @@ private val URL_REGEX = Regex("https?://\\S+")
 private val BARE_DOUYIN_REGEX = Regex("v\\.douyin\\.com/[A-Za-z0-9_-]+")
 private val BARE_BILI_REGEX = Regex("b23\\.tv/[A-Za-z0-9]+")
 private val BARE_XHS_REGEX = Regex("xhslink\\.com/[A-Za-z0-9]+")
+private val BARE_PIN_REGEX = Regex("pin\\.it/[A-Za-z0-9]+")
 
-/** 支持平台：X/Twitter、抖音、哔哩哔哩、小红书（持续扩充） */
+/** 支持平台：X/Twitter、抖音、哔哩哔哩、小红书、Pinterest（持续扩充） */
 private fun isSupportedLink(url: String): Boolean =
     url.contains("x.com") || url.contains("twitter.com") || url.contains("t.co") ||
         url.contains("douyin.com") || url.contains("iesdouyin.com") ||
         url.contains("bilibili.com") || url.contains("b23.tv") ||
-        url.contains("xiaohongshu.com") || url.contains("xhslink.com") || url.contains("rednote.com")
+        url.contains("xiaohongshu.com") || url.contains("xhslink.com") || url.contains("rednote.com") ||
+        url.contains("pinterest.") || url.contains("pin.it")
 
 fun extractUrls(text: String): List<String> {
     val withProto = URL_REGEX.findAll(text)
@@ -1086,7 +1090,8 @@ fun extractUrls(text: String): List<String> {
     // 抖音/B站/小红书分享文本可能是不带协议的短链
     val bare = BARE_DOUYIN_REGEX.findAll(text).map { "https://${it.value.trimEnd('/')}" } +
         BARE_BILI_REGEX.findAll(text).map { "https://${it.value.trimEnd('/')}" } +
-        BARE_XHS_REGEX.findAll(text).map { "https://${it.value.trimEnd('/')}" }
+        BARE_XHS_REGEX.findAll(text).map { "https://${it.value.trimEnd('/')}" } +
+        BARE_PIN_REGEX.findAll(text).map { "https://${it.value.trimEnd('/')}" }
     return (withProto + bare).distinct().toList()
 }
 
@@ -1095,6 +1100,7 @@ private fun platformOf(url: String): String = when {
     DouyinParser.isDouyinLink(url) -> "抖音"
     BilibiliParser.isBilibiliLink(url) -> "B站"
     XhsParser.isXhsLink(url) -> "小红书"
+    PinterestParser.isPinterestLink(url) -> "Pinterest"
     else -> "X"
 }
 
@@ -1103,6 +1109,7 @@ private fun fallbackMediaId(url: String): String = when {
     DouyinParser.isDouyinLink(url) -> DouyinParser.extractMediaId(url) ?: "douyin"
     BilibiliParser.isBilibiliLink(url) -> BilibiliParser.extractBvid(url) ?: "bilibili"
     XhsParser.isXhsLink(url) -> XhsParser.extractNoteId(url) ?: "xhs"
+    PinterestParser.isPinterestLink(url) -> PinterestParser.extractPinId(url)?.let { "pin$it" } ?: "pin"
     else -> TweetParser.extractTweetId(url) ?: "media"
 }
 

@@ -115,6 +115,9 @@ object VideoDownloader {
             "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
             "Referer" to "https://www.xiaohongshu.com/",
         )
+        "Pinterest" -> mapOf(
+            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        )
         else -> emptyMap()
     }
 
@@ -127,6 +130,7 @@ object VideoDownloader {
         url.contains("douyin") || url.contains("snssdk") || url.contains("iesdouyin") -> "抖音"
         url.contains("bilibili") || url.contains("b23.tv") || url.contains("hdslb") -> "B站"
         url.contains("xiaohongshu") || url.contains("xhscdn") -> "小红书"
+        url.contains("pinterest") || url.contains("pinimg") -> "Pinterest"
         else -> "X"
     }
 
