@@ -77,10 +77,12 @@ fun VideoCard(
     onDownloadPhoto: (PhotoItem, Int) -> Unit = { _, _ -> },
     onDownloadAllPhotos: () -> Unit = {},
     onDownloadEverything: (VideoVariant) -> Unit = {},
+    onDownloadAllVideos: () -> Unit = {},
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    var videoPreview by remember { mutableStateOf(false) }
+    var playing by remember { mutableStateOf<VideoVariant?>(null) }
     var photoPreviewIndex by remember { mutableStateOf(-1) }
+    val multiVideo = result.variants.groupBy { it.group }.size > 1
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -92,6 +94,13 @@ fun VideoCard(
     ) {
         Column {
             when {
+                // 多视频（图集夹带动图等）：方形网格，每个视频一格
+                multiVideo ->
+                    MultiVideoGrid(
+                        result,
+                        onPlay = { playing = it },
+                        onDownloadOne = { onDownload(it) },
+                    )
                 // 纯图片推文：单张 → 全宽大图（与视频封面同布局）；多张 → 方形网格
                 result.variants.isEmpty() -> {
                     if (result.photos.size == 1) {
@@ -106,10 +115,10 @@ fun VideoCard(
                         result, onDownloadPhoto,
                         onDownloadVideo = { onDownload(bestVariant(result)) },
                         onOpenPhoto = { photoPreviewIndex = it },
-                        onPlayVideo = { videoPreview = true },
+                        onPlayVideo = { playing = bestVariant(result) },
                     )
                 // 纯视频推文：大封面
-                else -> CoverArea(result) { videoPreview = true }
+                else -> CoverArea(result) { playing = bestVariant(result) }
             }
 
             // 作者行
@@ -157,6 +166,43 @@ fun VideoCard(
             // - 有视频：左侧弹菜单选画质（默认最高），右侧按所选画质下载（混合推文连带全部图片）
             // - 纯图片：左侧显示张数 pill，右侧一键下载全部原图
             when {
+                // 多视频：左侧「N 个视频」pill，右侧一键全部下载
+                multiVideo -> {
+                    Row(
+                        Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Text(
+                                "${result.variants.groupBy { it.group }.size} 个视频",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Surface(
+                            onClick = onDownloadAllVideos,
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Filled.Download,
+                                    contentDescription = "下载全部视频",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                    }
+                }
                 result.variants.isNotEmpty() -> {
                     val mixed = result.photos.isNotEmpty()
                     var selected by remember(result) {
@@ -363,21 +409,21 @@ fun VideoCard(
         }
     }
 
-    // 视频浮窗播放器：完整比例播放，退出即释放
-    if (videoPreview) {
+    // 视频浮窗播放器：完整比例播放，退出即释放；播放指定视频（多视频网格按格选择）
+    if (playing != null) {
         Dialog(
-            onDismissRequest = { videoPreview = false },
+            onDismissRequest = { playing = null },
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
             val context = LocalContext.current
-            val player = remember(result.tweetUrl) {
+            val player = remember(playing) {
                 ExoPlayer.Builder(context).build().apply {
-                    setMediaItem(MediaItem.fromUri(bestVariant(result).url))
+                    setMediaItem(MediaItem.fromUri(playing!!.url))
                     prepare()
                     playWhenReady = true
                 }
             }
-            DisposableEffect(Unit) { onDispose { player.release() } }
+            DisposableEffect(playing) { onDispose { player.release() } }
             Box(
                 Modifier
                     .fillMaxSize()
@@ -393,7 +439,7 @@ fun VideoCard(
                     modifier = Modifier.fillMaxSize(),
                 )
                 IconButton(
-                    onClick = { videoPreview = false },
+                    onClick = { playing = null },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(12.dp)
@@ -534,6 +580,103 @@ private fun MixedGrid(
                         }
                     }
                 }
+                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+/** 多视频方形网格：每个视频一格（封面 + 播放键 + 序号角标 + 下载角标），点主体弹浮窗播放 */
+@Composable
+private fun MultiVideoGrid(
+    result: ParseResult,
+    onPlay: (VideoVariant) -> Unit,
+    onDownloadOne: (VideoVariant) -> Unit,
+) {
+    val groups = result.variants.groupBy { it.group }.toSortedMap().entries.toList()
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+        groups.chunked(3).forEach { row ->
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                row.forEach { (group, variants) ->
+                    val best = variants.maxByOrNull { it.bitrate } ?: variants.first()
+                    val cover = result.videoCovers.getOrNull(group)?.takeIf { it.isNotEmpty() }
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onPlay(best) }
+                    ) {
+                        if (cover != null) {
+                            AsyncImage(
+                                cover,
+                                contentDescription = "视频 ${group + 1}，点击播放",
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop,
+                            )
+                        } else {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            )
+                        }
+                        // 序号角标（左上）
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.Black.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(6.dp),
+                        ) {
+                            Text(
+                                "${group + 1}",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
+                            )
+                        }
+                        // 播放键（居中）
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .align(Alignment.Center)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.55f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        // 下载角标（右下）：单发该视频最高画质
+                        Surface(
+                            onClick = { onDownloadOne(best) },
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(6.dp)
+                                .size(26.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Filled.Download,
+                                    contentDescription = "下载视频 ${group + 1}",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                // 补齐空位，保持每格等宽
                 repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }

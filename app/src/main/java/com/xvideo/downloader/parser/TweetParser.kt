@@ -17,7 +17,8 @@ import java.util.regex.Pattern
 data class VideoVariant(
     val quality: String,   // 显示用，如 "720p"
     val bitrate: Int,      // 排序用
-    val url: String        // mp4 直链
+    val url: String,       // mp4 直链
+    val group: Int = 0,    // 所属视频序号（图集多视频时 0,1,2...；单视频恒为 0）
 )
 
 /** 一张静态图片（已升级为原图直链） */
@@ -37,7 +38,8 @@ data class ParseResult(
     val durationMs: Long,
     val variants: List<VideoVariant>,
     val photos: List<PhotoItem> = emptyList(),
-    val mediaId: String? = null // 平台作品 ID（解析器已知时提供，供文件命名）
+    val mediaId: String? = null, // 平台作品 ID（解析器已知时提供，供文件命名）
+    val videoCovers: List<String> = emptyList(), // 按视频序号的封面图（多视频网格用）
 ) {
     val isSuccess: Boolean get() = variants.isNotEmpty() || photos.isNotEmpty()
 }

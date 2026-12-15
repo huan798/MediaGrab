@@ -303,13 +303,23 @@ fun MainScreen(
         val mediaId = result.mediaId
             ?: if (isDouyin) DouyinParser.extractMediaId(card.url) ?: "douyin"
             else TweetParser.extractTweetId(card.url) ?: "media"
-        val v = if (hasVideo) (variant ?: result.variants.maxByOrNull { it.bitrate }!!) else null
+        // 每个视频组取最高画质；多视频且未指定画质时全部下载（图集动图一键全下）
+        val groupBest = result.variants.groupBy { it.group }
+            .map { (_, vs) -> vs.maxByOrNull { it.bitrate }!! }
+            .sortedBy { it.group }
+        val downloadVariants = when {
+            !hasVideo -> emptyList()
+            variant != null -> listOf(variant)
+            groupBest.size > 1 -> groupBest
+            else -> listOf(groupBest.first())
+        }
+        val v = downloadVariants.firstOrNull()
         val ids = mutableListOf<Long>()
         val files = mutableListOf<HistoryFile>()
-        if (v != null) {
-            ids += VideoDownloader.download(context, mediaId, v, douyin = isDouyin, title = result.title)
+        for (dv in downloadVariants) {
+            ids += VideoDownloader.download(context, mediaId, dv, douyin = isDouyin, title = result.title)
             files += HistoryFile(
-                VideoDownloader.videoFileName(result.title, mediaId, v.quality, isDouyin),
+                VideoDownloader.videoFileName(result.title, mediaId, dv.quality, isDouyin),
                 "Movies/XVideoDownloader",
             )
         }
@@ -326,6 +336,7 @@ fun MainScreen(
             }
         }
         val quality = when {
+            downloadVariants.size > 1 -> "${downloadVariants.size} 个视频"
             v != null && photos.isNotEmpty() -> "${v.quality} + 图片"
             v != null -> v.quality
             else -> "全部图片 ${photos.size} 张"
@@ -342,7 +353,8 @@ fun MainScreen(
                 ids = ids, title = result.title.take(40), quality = quality,
                 time = System.currentTimeMillis(), location = location, kind = kind,
                 mediaUrl = v?.url ?: photos.first().url,
-                thumbUrl = result.posterUrl ?: photos.firstOrNull()?.url.orEmpty(),
+                thumbUrl = result.videoCovers.firstOrNull { it.isNotBlank() }
+                    ?: result.posterUrl ?: photos.firstOrNull()?.url.orEmpty(),
                 files = files,
             ),
         )
@@ -625,6 +637,10 @@ fun MainScreen(
                                 onDownload = { variant ->
                                     // 单视频下载：复用统一下载逻辑（平台感知）
                                     downloadCard(card, variant)
+                                },
+                                onDownloadAllVideos = {
+                                    // 多视频卡片一键全部下载：每组最高画质各下一条
+                                    downloadCard(card)
                                 },
                                 onDownloadEverything = { variant ->
                                     // 混合推文一键下载全部：选中画质视频 + 全部图片
