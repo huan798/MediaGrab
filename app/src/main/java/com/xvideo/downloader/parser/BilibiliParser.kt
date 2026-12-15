@@ -75,58 +75,95 @@ object BilibiliParser {
 
     suspend fun parse(context: Context, link: String): ParseResult = withContext(Dispatchers.IO) {
         val url = resolveLink(link.trim())
-        val epId = extractBangumiEpId(url)
+        val bangumi = extractBangumi(url)
         when {
-            epId != null -> parseBangumi(originLink = link, epId = epId)
+            bangumi != null -> parseBangumi(originLink = link, epId = bangumi.first, seasonId = bangumi.second)
             isOpusLink(url) -> parseOpus(context, link, url)
             extractBvid(url) != null -> parseVideo(link, url)
             else -> parseOpus(context, link, url)
         }
     }
 
-    // ── 番剧/纪录片（PGC）流程 ──────────────────────────────────
-
-    /** 番剧/纪录片专页链接 → 分集 epId（b23.tv/ep271783 已 302 成 /bangumi/play/ep271783） */
-    fun extractBangumiEpId(url: String): String? =
-        Regex("/bangumi/play/ep(\\d+)").find(url)?.groupValues?.get(1)
-            ?: Regex("b23\\.tv/ep(\\d+)").find(url)?.groupValues?.get(1)
+    // ── 番剧/纪录片/综艺/影视（PGC）流程 ────────────────────────
 
     /**
-     * 纪录片/番剧：pgc/view/web/season 拿分集信息（标题/封面/cid），
-     * pgc/player/web/playurl（免 WBI，带 try_look=1）拿流：
-     *   - 免费集：DASH 完整正片（未登录最高 720/1080P 视情况）→ DASH 合成
+     * PGC 专页链接 → (epId, seasonId)，二者至少有一个：
+     *   b23.tv/ep271783 → 302 到 /bangumi/play/ep271783（单集入口）
+     *   b23.tv/ss317366 → 302 到 /bangumi/play/ss317366（整季入口，电影/综艺分享常见格式）
+     */
+    fun extractBangumi(url: String): Pair<String?, String?>? {
+        val ep = Regex("/bangumi/play/ep(\\d+)").find(url)?.groupValues?.get(1)
+            ?: Regex("b23\\.tv/ep(\\d+)").find(url)?.groupValues?.get(1)
+        val ss = Regex("/bangumi/play/ss(\\d+)").find(url)?.groupValues?.get(1)
+            ?: Regex("b23\\.tv/ss(\\d+)").find(url)?.groupValues?.get(1)
+        return if (ep != null || ss != null) Pair(ep, ss) else null
+    }
+
+    /**
+     * 纪录片/番剧/综艺/影视（PGC）统一流程：
+     *   1. pgc/view/web/season（ep_id / season_id 二选一）拿分集信息（标题/封面/cid）
+     *   2. pgc/player/web/playurl 拿流。接口文档明确 ep_id 与 cid 二选一即可，
+     *      实测无 cid 请求可用（单集影视/纪录片 episodes 常为空，无 cid 是唯一路径）。
+     *   - 免费集：DASH 完整正片（按内容给档，最高 1080P）→ DASH 合成
      *   - 会员专享集：is_preview=1，未登录仅下发 6 分钟 360P 试看 durl →
      *     依旧可下载，画质标注「试看片段」明确告知
      */
-    private fun parseBangumi(originLink: String, epId: String): ParseResult {
-        val season = getJson(
-            "https://api.bilibili.com/pgc/view/web/season?ep_id=$epId", REFERER, buvid(),
-        )
+    private fun parseBangumi(originLink: String, epId: String?, seasonId: String?): ParseResult {
+        val seasonUrl = if (epId != null) {
+            "https://api.bilibili.com/pgc/view/web/season?ep_id=$epId"
+        } else {
+            "https://api.bilibili.com/pgc/view/web/season?season_id=$seasonId"
+        }
+        val season = getJson(seasonUrl, REFERER, buvid())
         if (season.optInt("code") != 0) {
-            throw ParseException("纪录片/番剧信息获取失败（code=${season.optInt("code")}）")
+            throw ParseException("影视/纪录片信息获取失败（code=${season.optInt("code")}）")
         }
         val result = season.optJSONObject("result") ?: throw ParseException("接口返回异常")
-        val seasonTitle = result.optString("title", "B站纪录片").take(40)
+        val seasonTitle = result.optString("title", "B站影视").take(40)
         val episodes = result.optJSONArray("episodes")
-            ?: throw ParseException("未获取到分集信息")
+
+        // 定位目标分集：ep 入口优先精确匹配；ss 入口取第一集（正片）。
+        // episodes 可能为空（单集电影/纪录片），此时走无 cid playurl 兜底
         var ep: JSONObject? = null
-        for (i in 0 until episodes.length()) {
-            val e = episodes.optJSONObject(i) ?: continue
-            if (e.optLong("id", 0L).toString() == epId) { ep = e; break }
+        if (episodes != null && episodes.length() > 0) {
+            for (i in 0 until episodes.length()) {
+                val e = episodes.optJSONObject(i) ?: continue
+                if (epId == null || e.optLong("id", 0L).toString() == epId) { ep = e; break }
+            }
+            ep = ep ?: episodes.optJSONObject(0)
         }
-        ep = ep ?: episodes.optJSONObject(0) ?: throw ParseException("未找到对应分集")
-        val cid = ep.optLong("cid", 0L)
-        if (cid <= 0) throw ParseException("未能确定分集 cid")
-        val epTitle = (ep.optString("long_title", "").ifBlank { ep.optString("title", "") }).take(25)
-        val pic = ep.optString("cover", "").ifBlank { result.optString("cover", "") }.ifBlank { null }
+        val targetEpId = ep?.optLong("id", 0L)?.takeIf { it > 0 }?.toString() ?: epId
+        if (targetEpId == null) throw ParseException("未找到对应分集")
+        val cid = ep?.optLong("cid", 0L)?.takeIf { it > 0 }
+        if (ep?.optJSONObject("rights")?.optInt("area_limit", 0) == 1) {
+            throw ParseException("该内容受地区版权限制，当前地区无法观看")
+        }
+        val epTitle = ep?.let {
+            (it.optString("long_title", "").ifBlank { it.optString("title", "") }).take(25)
+        } ?: ""
+        val pic = httpsUrl(
+            ep?.optString("cover", "")?.ifBlank { null }
+                ?: result.optString("cover", "").ifBlank { null },
+        )
 
         val play = getJson(
             "https://api.bilibili.com/pgc/player/web/playurl" +
-                "?ep_id=$epId&cid=$cid&qn=80&fnval=4048&fnver=0&fourk=1&try_look=1",
+                "?ep_id=$targetEpId" + (cid?.let { "&cid=$it" } ?: "") +
+                "&qn=80&fnval=4048&fnver=0&fourk=1&try_look=1",
             REFERER, buvid(),
         )
-        if (play.optInt("code") != 0) {
-            throw ParseException("播放地址获取失败（code=${play.optInt("code")}）")
+        val playCode = play.optInt("code")
+        if (playCode != 0) {
+            val msg = play.optString("message", "")
+            throw ParseException(
+                when {
+                    playCode == -10403 ->
+                        if (msg.contains("地区")) "该内容受地区版权限制，当前地区无法观看"
+                        else "会员专享内容，未登录无法获取（连试看片段也未下发）"
+                    playCode == -404 -> "内容不存在或已下架"
+                    else -> "播放地址获取失败（code=$playCode $msg）"
+                },
+            )
         }
         val res = play.optJSONObject("result") ?: throw ParseException("接口返回异常")
         val preview = res.optInt("is_preview", 0) == 1
@@ -146,7 +183,9 @@ object BilibiliParser {
             for (i in 0 until durl.length()) {
                 previewMs += durl.optJSONObject(i)?.optLong("length", 0L) ?: 0L
             }
-            val u = seg0?.optString("url").orEmpty()
+            val u = httpsUrl(
+                pickUrl(seg0?.optString("url"), seg0?.optJSONArray("backup_url")).orEmpty(),
+            ).orEmpty()
             if (u.isNotBlank()) {
                 val q = res.optInt("quality", 0)
                 val desc = when (q) {
@@ -167,9 +206,9 @@ object BilibiliParser {
             author = result.optJSONObject("up_info")?.optString("uname", "").orEmpty(),
             thumbnailUrl = pic,
             posterUrl = pic,
-            durationMs = if (preview) previewMs else ep.optLong("duration", 0L),
+            durationMs = if (preview) previewMs else ep?.optLong("duration", 0L) ?: 0L,
             variants = variants,
-            mediaId = "ep$epId",
+            mediaId = "ep$targetEpId",
             videoCovers = listOfNotNull(pic),
         )
     }
@@ -191,7 +230,7 @@ object BilibiliParser {
         val data = view.optJSONObject("data") ?: throw ParseException("接口返回异常")
         val title = data.optString("title", "B站视频").take(60)
         val author = data.optJSONObject("owner")?.optString("name", "").orEmpty()
-        val pic = data.optString("pic", "").ifBlank { null }
+        val pic = httpsUrl(data.optString("pic", "").ifBlank { null })
         val durationSec = data.optLong("duration", 0L)
         val pages = data.optJSONArray("pages")
         val cid = if (pages != null && page <= pages.length()) {
@@ -226,7 +265,9 @@ object BilibiliParser {
                 val durl = data.optJSONArray("durl") ?: continue
                 if (durl.length() == 0) continue
                 val seg = durl.optJSONObject(0) ?: continue
-                val u = seg.optString("url")
+                val u = httpsUrl(
+                    pickUrl(seg.optString("url"), seg.optJSONArray("backup_url")).orEmpty(),
+                ).orEmpty()
                 if (u.isBlank()) continue
                 val q = data.optInt("quality", 0)
                 // 真实清晰度名（accept_description 与 accept_quality 对齐）
@@ -387,7 +428,14 @@ object BilibiliParser {
                 ?: throw ParseException("未提取到图文动态的图片")
             val photos = (0 until picArr.length()).mapNotNull { picArr.optJSONObject(it) }
                 .filter { it.optString("url").isNotBlank() }
-                .map { PhotoItem(it.optString("url"), it.optInt("w", 0), it.optInt("h", 0)) }
+                .map {
+                    PhotoItem(
+                        httpsUrl(it.optString("url")).orEmpty(),
+                        it.optInt("w", 0),
+                        it.optInt("h", 0),
+                    )
+                }
+                .filter { it.url.isNotBlank() }
             if (photos.isEmpty()) throw ParseException("图文动态中没有可下载的图片")
             val opusId = extractOpusId(pageUrl) ?: "opus${seq.incrementAndGet()}"
             ParseResult(
@@ -409,6 +457,35 @@ object BilibiliParser {
     // ── 公用 ────────────────────────────────────────────────────
 
     /**
+     * B 站图片/视频 CDN（hdslb.com / bilivideo.com）均完整支持 https，
+     * 但接口常下发 http:// 直链——App 明文流量被系统拦截（封面不显示、下载失败），
+     * 故统一升级协议。
+     */
+    private fun httpsUrl(u: String?): String? = u?.takeIf { it.isNotBlank() }?.let {
+        if (it.startsWith("http://")) "https://" + it.substring(7) else it
+    }
+
+    /**
+     * B 站偶发下发不可达的 CDN 主机（如 *.edge.mountaintoys.cn:4483，
+     * http/https 均无法连接，实测存在）→ 从 baseUrl + backup_url 候选中
+     * 优先挑 bilivideo.com 官方主机（实测 backup_url 均可达）。
+     */
+    private fun pickUrl(url: String?, backups: org.json.JSONArray?): String? {
+        val cands = buildList {
+            if (!url.isNullOrBlank()) add(url)
+            if (backups != null) {
+                for (i in 0 until backups.length()) {
+                    val b = backups.optString(i)
+                    if (!b.isNullOrBlank()) add(b)
+                }
+            }
+        }
+        return cands.firstOrNull {
+            Regex("https?://[^/]*bilivideo\\.com/").containsMatchIn(it)
+        } ?: cands.firstOrNull()
+    }
+
+    /**
      * 从 dash JSON 选流：视频取最高 qn（同档优先 AVC codecid=7 保证兼容性），
      * 音频取最高码率。返回 VideoVariant（audioUrl 非空 → 走合成链路）。
      */
@@ -426,7 +503,12 @@ object BilibiliParser {
             if (better) best = cand
         }
         val b = best ?: return null
-        val vUrl = b.optString("baseUrl").ifBlank { b.optString("base_url") }
+        val vUrl = httpsUrl(
+            pickUrl(
+                b.optString("baseUrl").ifBlank { b.optString("base_url") },
+                b.optJSONArray("backup_url"),
+            ).orEmpty(),
+        ).orEmpty()
         if (vUrl.isBlank()) return null
         val auds = dash.optJSONArray("audio")
         val aUrl = if (auds != null && auds.length() > 0) {
@@ -435,7 +517,12 @@ object BilibiliParser {
                 val c = auds.optJSONObject(i) ?: continue
                 if (c.optLong("bandwidth", 0) > (aBest?.optLong("bandwidth", 0) ?: 0)) aBest = c
             }
-            aBest?.optString("baseUrl")?.ifBlank { aBest?.optString("base_url") }
+            aBest?.let {
+                pickUrl(
+                    it.optString("baseUrl").ifBlank { it.optString("base_url") },
+                    it.optJSONArray("backup_url"),
+                )
+            }
         } else null
         val qn = b.optInt("id", 0)
         val desc = when (qn) {
@@ -448,7 +535,7 @@ object BilibiliParser {
             quality = "$desc DASH",
             bitrate = 20_000_000 + qn,
             url = vUrl,
-            audioUrl = aUrl,
+            audioUrl = httpsUrl(aUrl),
         )
     }
 

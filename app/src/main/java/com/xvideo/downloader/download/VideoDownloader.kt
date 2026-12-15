@@ -8,13 +8,21 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.Log
 import com.xvideo.downloader.parser.PhotoItem
 import com.xvideo.downloader.parser.VideoVariant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 一次下载任务的 UI 状态。
@@ -47,8 +55,22 @@ sealed interface DlStatus {
  */
 object VideoDownloader {
 
+    private const val TAG = "VideoDownloader"
+
     /** DASH 合并监听协程域（与 UI 生命周期解耦，后台完成合成入库） */
     private val mergeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * DASH 直连下载：MIUI 的 DownloadManager 底层是迅雷 XL 引擎，实测对
+     * bilivideo CDN 的 m4s 流返回 HTTP/1.1 150 UNKNOW（HAS_NO_INDEX）必失败
+     * （MP4 单文件不受影响）→ DASH 分轨改 OkHttp 直连，进度挂在合成 id 注册表。
+     */
+    private val dashJobs = ConcurrentHashMap<Long, DlStatus>()
+    private val nextSyntheticId = AtomicLong(-1)
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build()
 
     /**
      * 文件名净化：去除文件系统非法字符与 URI 特殊字符（# 会被 DownloadManager
@@ -80,21 +102,24 @@ object VideoDownloader {
         "${platform}_${sanitizeFileName(title, mediaId)}_${index + 1}.${photoExtension(url)}"
 
     /** 各平台 CDN 请求头：抖音需移动 UA + Referer，B 站强制 Referer 防盗链 */
+    private fun platformHeaders(platform: String): Map<String, String> = when (platform) {
+        "抖音" -> mapOf(
+            "User-Agent" to "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+            "Referer" to "https://www.douyin.com/",
+        )
+        "B站" -> mapOf(
+            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Referer" to "https://www.bilibili.com/",
+        )
+        "小红书" -> mapOf(
+            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Referer" to "https://www.xiaohongshu.com/",
+        )
+        else -> emptyMap()
+    }
+
     private fun DownloadManager.Request.applyPlatformHeaders(platform: String) {
-        when (platform) {
-            "抖音" -> {
-                addRequestHeader("User-Agent", "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
-                addRequestHeader("Referer", "https://www.douyin.com/")
-            }
-            "B站" -> {
-                addRequestHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-                addRequestHeader("Referer", "https://www.bilibili.com/")
-            }
-            "小红书" -> {
-                addRequestHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-                addRequestHeader("Referer", "https://www.xiaohongshu.com/")
-            }
-        }
+        platformHeaders(platform).forEach { (k, v) -> addRequestHeader(k, v) }
     }
 
     /** 根据直链推断平台（历史记录重新下载用） */
@@ -142,65 +167,89 @@ object VideoDownloader {
         }
 
     /**
-     * DASH 双流下载：视频流 + 音频流分别用系统 DownloadManager 下到
-     * 应用专属目录（免权限），完成后 MediaExtractor/MediaMuxer 无损合成，
-     * 经 MediaStore 入库到 Movies/XVideoDownloader/（与普通视频同一目录），临时文件清理。
+     * DASH 双流下载（OkHttp 直连，绕开 MIUI 迅雷引擎）：视频轨 + 音频轨并行
+     * 下到应用专属目录（免权限），完成后 MediaExtractor/MediaMuxer 无损合成，
+     * 经 MediaStore 入库到 Movies/XVideoDownloader/，临时文件清理。
+     * 进度用负数合成 id 挂在 dashJobs 注册表，queryStatus 优先查它。
      */
     private fun downloadDash(
         context: Context, mediaId: String, variant: VideoVariant,
         platform: String, title: String,
     ): List<Long> {
-        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         val ts = System.currentTimeMillis()
         val dashDir = File(context.getExternalFilesDir(null), "dash").apply { mkdirs() }
         val vFile = File(dashDir, "${ts}_v.m4s")
         val aFile = File(dashDir, "${ts}_a.m4s")
         val finalName = videoFileName(title, mediaId, variant.quality, platform)
-
-        fun partRequest(url: String, file: File, label: String): Long =
-            dm.enqueue(
-                DownloadManager.Request(Uri.parse(url)).apply {
-                    setTitle("$finalName · $label")
-                    setDescription("分轨下载（完成后自动合成）")
-                    setMimeType("application/octet-stream")
-                    applyPlatformHeaders(platform)
-                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
-                    setDestinationUri(Uri.fromFile(file))
-                    setAllowedOverMetered(true)
-                    setAllowedOverRoaming(false)
-                },
-            )
-
-        val vId = partRequest(variant.url, vFile, "视频轨")
-        val aId = partRequest(variant.audioUrl!!, aFile, "音频轨")
+        val vId = nextSyntheticId.getAndDecrement()
+        val aId = nextSyntheticId.getAndDecrement()
+        dashJobs[vId] = DlStatus.Running(0)
+        dashJobs[aId] = DlStatus.Running(0)
+        val headers = platformHeaders(platform)
 
         mergeScope.launch {
-            // 等待两轨完成（上限 40 分钟，2s 轮询）
-            val deadline = System.currentTimeMillis() + 40 * 60_000L
-            var ok = false
-            while (System.currentTimeMillis() < deadline) {
-                val s = queryStatus(context, listOf(vId, aId))
-                if (s is DlStatus.Done) { ok = true; break }
-                if (s is DlStatus.Error) break
-                kotlinx.coroutines.delay(2_000)
+            var outFile: File? = null
+            try {
+                coroutineScope {
+                    val vJob = launch(Dispatchers.IO) {
+                        httpDownload(variant.url, headers, vFile) { p ->
+                            dashJobs[vId] = DlStatus.Running(p)
+                        }
+                    }
+                    val aJob = launch(Dispatchers.IO) {
+                        httpDownload(variant.audioUrl!!, headers, aFile) { p ->
+                            dashJobs[aId] = DlStatus.Running(p)
+                        }
+                    }
+                    vJob.join(); aJob.join()
+                }
+                outFile = File(dashDir, "${ts}_out.mp4")
+                val merged = DashMuxer.remux(vFile.absolutePath, aFile.absolutePath, outFile.absolutePath)
+                // 合成失败降级：视频轨单流本身是完整 fMP4，可直接播放
+                val src = if (merged && outFile.length() > 0) outFile else vFile
+                if (src.length() > 0) contributeToGallery(context, src, finalName)
+                dashJobs[vId] = DlStatus.Done
+                dashJobs[aId] = DlStatus.Done
+            } catch (e: Exception) {
+                Log.e(TAG, "DASH 下载/合成失败：${e.message}")
+                dashJobs[vId] = DlStatus.Error
+                dashJobs[aId] = DlStatus.Error
+            } finally {
+                vFile.delete(); aFile.delete(); outFile?.delete()
             }
-            if (!ok) {
-                // 失败兜底：能用一轨就用一轨（视频轨单流本身也是完整 fMP4，可直接播放）
-                if (vFile.length() > 0) contributeToGallery(context, vFile, finalName)
-                vFile.delete(); aFile.delete()
-                return@launch
-            }
-            val outFile = File(dashDir, "${ts}_out.mp4")
-            val merged = DashMuxer.remux(vFile.absolutePath, aFile.absolutePath, outFile.absolutePath)
-            if (merged && outFile.length() > 0) {
-                contributeToGallery(context, outFile, finalName)
-            } else {
-                // 合成失败降级：只入库视频轨
-                if (vFile.length() > 0) contributeToGallery(context, vFile, finalName)
-            }
-            vFile.delete(); aFile.delete(); outFile.delete()
         }
         return listOf(vId, aId)
+    }
+
+    /** OkHttp 流式下载（跟随重定向，带平台请求头，按已下字节回报百分比） */
+    private fun httpDownload(
+        url: String,
+        headers: Map<String, String>,
+        file: File,
+        onProgress: (Int) -> Unit,
+    ) {
+        val req = Request.Builder().url(url).apply {
+            headers.forEach { (k, v) -> header(k, v) }
+        }.build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+            val body = resp.body ?: throw IOException("空响应体")
+            val total = body.contentLength()
+            file.outputStream().use { out ->
+                val buf = ByteArray(256 * 1024)
+                var read = 0L
+                val input = body.byteStream()
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    read += n
+                    if (total > 0) {
+                        onProgress(((read * 100) / total).toInt().coerceIn(0, 100))
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -324,8 +373,9 @@ object VideoDownloader {
         return dm.enqueue(request)
     }
 
-    /** 查询单个下载任务状态（进度 0-100 / 完成 / 失败） */
+    /** 查询单个下载任务状态（进度 0-100 / 完成 / 失败）；DASH 合成 id 走注册表 */
     fun queryStatus(context: Context, downloadId: Long): DlStatus {
+        dashJobs[downloadId]?.let { return it }
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         val cursor = dm.query(DownloadManager.Query().setFilterById(downloadId))
         cursor.use { c ->
