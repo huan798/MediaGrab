@@ -105,9 +105,11 @@ import com.xvideo.downloader.download.DownloadUi
 import com.xvideo.downloader.download.HistoryEntry
 import com.xvideo.downloader.download.HistoryFile
 import com.xvideo.downloader.download.VideoDownloader
+import com.xvideo.downloader.parser.BilibiliParser
 import com.xvideo.downloader.parser.DouyinParser
 import com.xvideo.downloader.parser.TweetParser
 import com.xvideo.downloader.parser.VideoVariant
+import com.xvideo.downloader.parser.XhsParser
 import com.xvideo.downloader.service.CopyDetectService
 import com.xvideo.downloader.service.QuickNotify
 import com.xvideo.downloader.ui.BlobShape
@@ -480,11 +482,12 @@ fun MainScreen(
         setCard(
             url,
             try {
-                // 按平台分流：抖音走 WebView 解析（串行排队），其余走 X 多通道并行
-                val result = if (DouyinParser.isDouyinLink(url)) {
-                    DouyinParser.parse(context, url)
-                } else {
-                    TweetParser.parse(url, backend)
+                // 按平台分流：抖音/B站/小红书走各自解析器（WebView 类解析内部自动排队），其余走 X 多通道并行
+                val result = when {
+                    DouyinParser.isDouyinLink(url) -> DouyinParser.parse(context, url)
+                    BilibiliParser.isBilibiliLink(url) -> BilibiliParser.parse(context, url)
+                    XhsParser.isXhsLink(url) -> XhsParser.parse(context, url)
+                    else -> TweetParser.parse(url, backend)
                 }
                 CardState.Success(url, result)
             } catch (e: Exception) {
@@ -526,11 +529,9 @@ fun MainScreen(
         val hasVideo = result.variants.isNotEmpty()
         val photos = result.photos
         if (!hasVideo && photos.isEmpty()) return
-        // 平台感知：抖音作品用「抖音」前缀文件名 + CDN 专用请求头，同一保存目录
-        val isDouyin = DouyinParser.isDouyinLink(card.url)
-        val mediaId = result.mediaId
-            ?: if (isDouyin) DouyinParser.extractMediaId(card.url) ?: "douyin"
-            else TweetParser.extractTweetId(card.url) ?: "media"
+        // 平台感知：平台前缀文件名 + 各平台 CDN 专用请求头，同一保存目录
+        val platform = platformOf(card.url)
+        val mediaId = result.mediaId ?: fallbackMediaId(card.url)
         // 每个视频组取最高画质；多视频且未指定画质时全部下载（图集动图一键全下）
         val groupBest = result.variants.groupBy { it.group }
             .map { (_, vs) -> vs.maxByOrNull { it.bitrate }!! }
@@ -545,20 +546,20 @@ fun MainScreen(
         val ids = mutableListOf<Long>()
         val files = mutableListOf<HistoryFile>()
         for (dv in downloadVariants) {
-            ids += VideoDownloader.download(context, mediaId, dv, douyin = isDouyin, title = result.title)
+            ids += VideoDownloader.download(context, mediaId, dv, platform = platform, title = result.title)
             files += HistoryFile(
-                VideoDownloader.videoFileName(result.title, mediaId, dv.quality, isDouyin),
+                VideoDownloader.videoFileName(result.title, mediaId, dv.quality, platform),
                 "Movies/XVideoDownloader",
             )
         }
         if (photos.isNotEmpty()) {
             ids += VideoDownloader.downloadPhotos(
                 context, mediaId, photos.mapIndexed { i, p -> i to p },
-                douyin = isDouyin, title = result.title,
+                platform = platform, title = result.title,
             )
             files += photos.mapIndexed { i, p ->
                 HistoryFile(
-                    VideoDownloader.photoFileName(result.title, mediaId, i, p.url, isDouyin),
+                    VideoDownloader.photoFileName(result.title, mediaId, i, p.url, platform),
                     "Pictures/XVideoDownloader",
                 )
             }
@@ -898,13 +899,11 @@ fun MainScreen(
                                     downloadCard(card, variant)
                                 },
                                 onDownloadPhoto = { photo, index ->
-                                    val isDouyin = DouyinParser.isDouyinLink(card.url)
-                                    val mediaId = card.result.mediaId
-                                        ?: if (isDouyin) DouyinParser.extractMediaId(card.url) ?: "douyin"
-                                        else TweetParser.extractTweetId(card.url) ?: "photo"
+                                    val platform = platformOf(card.url)
+                                    val mediaId = card.result.mediaId ?: fallbackMediaId(card.url)
                                     val id = VideoDownloader.downloadPhoto(
                                         context, mediaId, index, photo,
-                                        douyin = isDouyin, title = card.result.title,
+                                        platform = platform, title = card.result.title,
                                     )
                                     recordHistory(
                                         HistoryEntry(
@@ -919,7 +918,7 @@ fun MainScreen(
                                             files = listOf(
                                                 HistoryFile(
                                                     VideoDownloader.photoFileName(
-                                                        card.result.title, mediaId, index, photo.url, isDouyin
+                                                        card.result.title, mediaId, index, photo.url, platform
                                                     ),
                                                     "Pictures/XVideoDownloader",
                                                 )
@@ -1070,20 +1069,41 @@ private fun ThemeMode.next(): ThemeMode =
 
 private val URL_REGEX = Regex("https?://\\S+")
 private val BARE_DOUYIN_REGEX = Regex("v\\.douyin\\.com/[A-Za-z0-9_-]+")
+private val BARE_BILI_REGEX = Regex("b23\\.tv/[A-Za-z0-9]+")
+private val BARE_XHS_REGEX = Regex("xhslink\\.com/[A-Za-z0-9]+")
 
-/** 支持平台：X/Twitter 与 抖音（后期持续扩充） */
+/** 支持平台：X/Twitter、抖音、哔哩哔哩、小红书（持续扩充） */
 private fun isSupportedLink(url: String): Boolean =
     url.contains("x.com") || url.contains("twitter.com") || url.contains("t.co") ||
-        url.contains("douyin.com") || url.contains("iesdouyin.com")
+        url.contains("douyin.com") || url.contains("iesdouyin.com") ||
+        url.contains("bilibili.com") || url.contains("b23.tv") ||
+        url.contains("xiaohongshu.com") || url.contains("xhslink.com") || url.contains("rednote.com")
 
 fun extractUrls(text: String): List<String> {
     val withProto = URL_REGEX.findAll(text)
         .map { it.value.trimEnd(',', '，', ')', '）', '"', '\'', '/') }
         .filter(::isSupportedLink)
-    // 抖音分享文本可能是不带协议的短链（v.douyin.com/xxx）
-    val bare = BARE_DOUYIN_REGEX.findAll(text)
-        .map { "https://${it.value.trimEnd('/')}" }
+    // 抖音/B站/小红书分享文本可能是不带协议的短链
+    val bare = BARE_DOUYIN_REGEX.findAll(text).map { "https://${it.value.trimEnd('/')}" } +
+        BARE_BILI_REGEX.findAll(text).map { "https://${it.value.trimEnd('/')}" } +
+        BARE_XHS_REGEX.findAll(text).map { "https://${it.value.trimEnd('/')}" }
     return (withProto + bare).distinct().toList()
+}
+
+/** 卡片链接 → 平台标识（文件名前缀 + CDN 请求头） */
+private fun platformOf(url: String): String = when {
+    DouyinParser.isDouyinLink(url) -> "抖音"
+    BilibiliParser.isBilibiliLink(url) -> "B站"
+    XhsParser.isXhsLink(url) -> "小红书"
+    else -> "X"
+}
+
+/** 卡片链接 → 兜底媒体 ID（解析器未返回 mediaId 时使用） */
+private fun fallbackMediaId(url: String): String = when {
+    DouyinParser.isDouyinLink(url) -> DouyinParser.extractMediaId(url) ?: "douyin"
+    BilibiliParser.isBilibiliLink(url) -> BilibiliParser.extractBvid(url) ?: "bilibili"
+    XhsParser.isXhsLink(url) -> XhsParser.extractNoteId(url) ?: "xhs"
+    else -> TweetParser.extractTweetId(url) ?: "media"
 }
 
 private fun urlLabel(url: String): String {

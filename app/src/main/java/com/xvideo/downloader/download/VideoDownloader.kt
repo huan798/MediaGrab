@@ -54,12 +54,9 @@ object VideoDownloader {
             .trim()
             .ifEmpty { fallback }
 
-    /** 与 download() 一致的文件名（历史记录用）：平台_标题_画质。douyin=true 时用「抖音」前缀 */
-    fun videoFileName(title: String, mediaId: String, quality: String, douyin: Boolean = false): String {
-        val base = sanitizeFileName(title, mediaId)
-        return if (douyin) "抖音_${base}_${quality}.mp4"
-        else "X_${base}_${quality}.mp4"
-    }
+    /** 与 download() 一致的文件名（历史记录用）：平台_标题_画质 */
+    fun videoFileName(title: String, mediaId: String, quality: String, platform: String = "X"): String =
+        "${platform}_${sanitizeFileName(title, mediaId)}_${quality}.mp4"
 
     /** 与 downloadPhotos() 一致的图片扩展名 */
     fun photoExtension(nameOrUrl: String): String =
@@ -68,29 +65,46 @@ object VideoDownloader {
             ?.replace("jpeg", "jpg") ?: "jpg"
 
     /** 与 downloadPhotos() 一致的图片文件名：平台_标题_序号 */
-    fun photoFileName(title: String, mediaId: String, index: Int, url: String, douyin: Boolean = false): String {
-        val base = sanitizeFileName(title, mediaId)
-        return if (douyin) "抖音_${base}_${index + 1}.${photoExtension(url)}"
-        else "X_${base}_${index + 1}.${photoExtension(url)}"
+    fun photoFileName(title: String, mediaId: String, index: Int, url: String, platform: String = "X"): String =
+        "${platform}_${sanitizeFileName(title, mediaId)}_${index + 1}.${photoExtension(url)}"
+
+    /** 各平台 CDN 请求头：抖音需移动 UA + Referer，B 站强制 Referer 防盗链 */
+    private fun DownloadManager.Request.applyPlatformHeaders(platform: String) {
+        when (platform) {
+            "抖音" -> {
+                addRequestHeader("User-Agent", "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+                addRequestHeader("Referer", "https://www.douyin.com/")
+            }
+            "B站" -> {
+                addRequestHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+                addRequestHeader("Referer", "https://www.bilibili.com/")
+            }
+            "小红书" -> {
+                addRequestHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+                addRequestHeader("Referer", "https://www.xiaohongshu.com/")
+            }
+        }
     }
 
-    /** 抖音 CDN 需要移动 UA + Referer，否则部分直链会 403 */
-    private fun DownloadManager.Request.applyDouyinHeaders() {
-        addRequestHeader("User-Agent", "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
-        addRequestHeader("Referer", "https://www.douyin.com/")
+    /** 根据直链推断平台（历史记录重新下载用） */
+    fun platformOf(url: String): String = when {
+        url.contains("douyin") || url.contains("snssdk") || url.contains("iesdouyin") -> "抖音"
+        url.contains("bilibili") || url.contains("b23.tv") || url.contains("hdslb") -> "B站"
+        url.contains("xiaohongshu") || url.contains("xhscdn") -> "小红书"
+        else -> "X"
     }
 
     fun download(
         context: Context, mediaId: String, variant: VideoVariant,
-        douyin: Boolean = false, title: String = "",
+        platform: String = "X", title: String = "",
     ): Long {
-        val name = videoFileName(title, mediaId, variant.quality, douyin)
+        val name = videoFileName(title, mediaId, variant.quality, platform)
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         val request = DownloadManager.Request(Uri.parse(variant.url)).apply {
             setTitle(name)
             setDescription("来自视频下载器")
             setMimeType("video/mp4")
-            if (douyin) applyDouyinHeaders()
+            applyPlatformHeaders(platform)
             setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             setDestinationInExternalPublicDir(
                 Environment.DIRECTORY_MOVIES,
@@ -105,9 +119,9 @@ object VideoDownloader {
     /** 下载单张静态图片（原图），保存到 公共 Pictures/XVideoDownloader/ 目录 */
     fun downloadPhoto(
         context: Context, mediaId: String, index: Int, photo: PhotoItem,
-        douyin: Boolean = false, title: String = "",
+        platform: String = "X", title: String = "",
     ): Long =
-        downloadPhotos(context, mediaId, listOf(index to photo), douyin, title).first()
+        downloadPhotos(context, mediaId, listOf(index to photo), platform, title).first()
 
     /**
      * 批量下载一组静态图片（一键下载原图全部）。
@@ -117,18 +131,18 @@ object VideoDownloader {
         context: Context,
         mediaId: String,
         photos: List<Pair<Int, PhotoItem>>,
-        douyin: Boolean = false,
+        platform: String = "X",
         title: String = "",
     ): List<Long> {
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         return photos.map { (index, photo) ->
-            val name = photoFileName(title, mediaId, index, photo.url, douyin)
+            val name = photoFileName(title, mediaId, index, photo.url, platform)
             val ext = photoExtension(name)
             val request = DownloadManager.Request(Uri.parse(photo.url)).apply {
                 setTitle(name)
                 setDescription("来自视频下载器")
                 setMimeType("image/$ext")
-                if (douyin) applyDouyinHeaders()
+                applyPlatformHeaders(platform)
                 setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 setDestinationInExternalPublicDir(
                     Environment.DIRECTORY_PICTURES,
@@ -164,19 +178,19 @@ object VideoDownloader {
         }.getOrDefault(false)
     }
 
-    /** 重新下载：按历史记录里的直链与原名原目录重新入队（抖音 CDN 自动带专用请求头） */
+    /** 重新下载：按历史记录里的直链与原名原目录重新入队（各平台自动带专用请求头） */
     fun redownload(context: Context, url: String, name: String, dir: String): Long {
         val dirType = if (dir.startsWith("Movies")) Environment.DIRECTORY_MOVIES
         else Environment.DIRECTORY_PICTURES
         val mime = if (dirType == Environment.DIRECTORY_MOVIES) "video/mp4"
         else "image/${photoExtension(name)}"
-        val douyin = url.contains("douyin") || url.contains("snssdk")
+        val platform = platformOf(url)
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         val request = DownloadManager.Request(Uri.parse(url)).apply {
             setTitle(name)
             setDescription("来自视频下载器")
             setMimeType(mime)
-            if (douyin) applyDouyinHeaders()
+            applyPlatformHeaders(platform)
             setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             setDestinationInExternalPublicDir(dirType, "XVideoDownloader/$name")
             setAllowedOverMetered(true)

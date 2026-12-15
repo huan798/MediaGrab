@@ -17,8 +17,9 @@ import java.util.regex.Pattern
 data class VideoVariant(
     val quality: String,   // 显示用，如 "720p"
     val bitrate: Int,      // 排序用
-    val url: String,       // mp4 直链
+    val url: String,       // mp4 直链；DASH 时为纯视频流地址
     val group: Int = 0,    // 所属视频序号（图集多视频时 0,1,2...；单视频恒为 0）
+    val audioUrl: String? = null, // DASH 音频流地址；非空表示需要 ffmpeg 合成后再入库
 )
 
 /** 一张静态图片（已升级为原图直链） */
