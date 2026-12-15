@@ -92,9 +92,14 @@ fun VideoCard(
     ) {
         Column {
             when {
-                // 纯图片推文：方形网格（无播放器、无画质档位）
-                result.variants.isEmpty() ->
-                    PhotoGrid(result, compact = false, onDownloadPhoto) { photoPreviewIndex = it }
+                // 纯图片推文：单张 → 全宽大图（与视频封面同布局）；多张 → 方形网格
+                result.variants.isEmpty() -> {
+                    if (result.photos.size == 1) {
+                        SinglePhotoArea(result, onDownloadPhoto) { photoPreviewIndex = it }
+                    } else {
+                        PhotoGrid(result, compact = false, onDownloadPhoto) { photoPreviewIndex = it }
+                    }
+                }
                 // 图文混合推文：视频与图片统一方形网格并列
                 result.photos.isNotEmpty() ->
                     MixedGrid(
@@ -602,6 +607,48 @@ private fun VideoCell(result: ParseResult, onPlay: () -> Unit, onDownload: () ->
                     contentDescription = "下载视频",
                     tint = Color.White,
                     modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+    }
+}
+
+/** 单图推文：全宽大图（与视频封面同布局），点击看大图，右下角下载角标 */
+@Composable
+private fun SinglePhotoArea(
+    result: ParseResult,
+    onDownloadPhoto: (PhotoItem, Int) -> Unit,
+    onOpenPreview: (Int) -> Unit,
+) {
+    val photo = result.photos[0]
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+            .clickable { onOpenPreview(0) },
+    ) {
+        AsyncImage(
+            photo.url,
+            contentDescription = "图片，点击查看大图",
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+        )
+        Surface(
+            onClick = { onDownloadPhoto(photo, 0) },
+            shape = CircleShape,
+            color = Color.Black.copy(alpha = 0.55f),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(10.dp)
+                .size(30.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    Icons.Filled.Download,
+                    contentDescription = "下载原图",
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp),
                 )
             }
         }

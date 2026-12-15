@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -44,7 +45,6 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -96,6 +96,7 @@ import com.xvideo.downloader.download.HistoryEntry
 import com.xvideo.downloader.download.HistoryFile
 import com.xvideo.downloader.download.VideoDownloader
 import com.xvideo.downloader.parser.TweetParser
+import com.xvideo.downloader.parser.VideoVariant
 import com.xvideo.downloader.ui.BlobShape
 import com.xvideo.downloader.ui.HistoryScreen
 import com.xvideo.downloader.ui.VideoCard
@@ -231,12 +232,9 @@ fun MainScreen(
     var input by remember { mutableStateOf("") }
     var cards by remember { mutableStateOf<List<CardState>>(emptyList()) }
     var parsing by remember { mutableStateOf(false) }
-    var backendUrl by remember { mutableStateOf("") }
-    var showSettings by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var parsedHistory by remember { mutableStateOf(setOf<String>()) }
     var historyLoaded by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { backendUrl = readBackendUrl(context) }
 
     fun setCard(url: String, state: CardState) {
         cards = cards.toMutableList().also { list ->
@@ -283,6 +281,68 @@ fun MainScreen(
     // 发起下载后写入历史记录（新记录排最前，最多保留 100 条）
     fun recordHistory(entry: HistoryEntry) {
         scope.launch { DownloadHistory.add(context, entry) }
+    }
+
+    // 对一张解析成功的卡片发起下载：视频用给定画质（默认最高），图片全部下载原图。
+    // 单视频卡 → 只下视频；纯图片卡 → 全部图片；混合卡 → 视频 + 全部图片
+    fun downloadCard(card: CardState.Success, variant: VideoVariant? = null) {
+        val result = card.result
+        val hasVideo = result.variants.isNotEmpty()
+        val photos = result.photos
+        if (!hasVideo && photos.isEmpty()) return
+        val tweetId = TweetParser.extractTweetId(card.url) ?: "media"
+        val v = if (hasVideo) (variant ?: result.variants.maxByOrNull { it.bitrate }!!) else null
+        val ids = mutableListOf<Long>()
+        val files = mutableListOf<HistoryFile>()
+        if (v != null) {
+            ids += VideoDownloader.download(context, tweetId, v)
+            files += HistoryFile(
+                VideoDownloader.videoFileName(tweetId, v.quality),
+                "Movies/XVideoDownloader",
+            )
+        }
+        if (photos.isNotEmpty()) {
+            ids += VideoDownloader.downloadPhotos(
+                context, tweetId, photos.mapIndexed { i, p -> i to p },
+            )
+            files += photos.mapIndexed { i, p ->
+                HistoryFile(VideoDownloader.photoFileName(tweetId, i, p.url), "Pictures/XVideoDownloader")
+            }
+        }
+        val quality = when {
+            v != null && photos.isNotEmpty() -> "${v.quality} + 图片"
+            v != null -> v.quality
+            else -> "全部图片 ${photos.size} 张"
+        }
+        val location = when {
+            v != null && photos.isNotEmpty() -> "Movies 与 Pictures/XVideoDownloader"
+            v != null -> "Movies/XVideoDownloader"
+            else -> "Pictures/XVideoDownloader"
+        }
+        val kind = if (v != null && photos.isNotEmpty()) "mixed"
+        else if (v != null) "video" else "photo"
+        recordHistory(
+            HistoryEntry(
+                ids = ids, title = urlLabel(card.url), quality = quality,
+                time = System.currentTimeMillis(), location = location, kind = kind,
+                mediaUrl = v?.url ?: photos.first().url,
+                thumbUrl = result.posterUrl ?: photos.firstOrNull()?.url.orEmpty(),
+                files = files,
+            ),
+        )
+        setCard(
+            card.url,
+            card.copy(download = DownloadUi(ids, quality, DlStatus.Running(0), location)),
+        )
+    }
+
+    // 一键下载所有解析成功的卡片（正在下载中的跳过）
+    fun downloadAll() {
+        val targets = cards.filterIsInstance<CardState.Success>()
+            .filter { it.download?.status !is DlStatus.Running }
+        if (targets.isEmpty()) return
+        targets.forEach { downloadCard(it) }
+        scope.launch { snackbarHostState.showSnackbar("已开始下载 ${targets.size} 条解析结果") }
     }
 
     // 剪贴板自动识别：发现未解析过的新 X 链接 → 直接自动解析。
@@ -375,44 +435,6 @@ fun MainScreen(
         }
     }
 
-    if (showSettings) {
-        // 注意：不能用这里新起的 rememberCoroutineScope——对话框关闭即被取消，写入会丢失
-        var text by remember { mutableStateOf(backendUrl) }
-        AlertDialog(
-            onDismissRequest = { showSettings = false },
-            title = { Text("解析设置") },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        value = text,
-                        onValueChange = { text = it },
-                        singleLine = true,
-                        label = { Text("cobalt 后端地址") },
-                        placeholder = { Text("https://your-cobalt.example.com") },
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "cobalt 第四通道已内置公共实例，默认启用。" +
-                            "这里可额外填一个自建或社区实例（见 instances.cobalt.best）" +
-                            "叠加竞争，留空则只用内置。视频链接会发给该服务，请只用可信实例。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    backendUrl = text.trim()
-                    showSettings = false
-                    scope.launch { writeBackendUrl(context, backendUrl) }
-                }) { Text("保存") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSettings = false }) { Text("取消") }
-            },
-        )
-    }
-
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
@@ -432,10 +454,6 @@ fun MainScreen(
                 // 下载历史：查看之前发起的下载任务
                 IconButton(onClick = { showHistory = true }) {
                     Icon(Icons.Filled.History, contentDescription = "下载历史")
-                }
-                // 设置：cobalt 自定义后端（第四解析通道）
-                IconButton(onClick = { showSettings = true }) {
-                    Icon(Icons.Filled.Settings, contentDescription = "设置")
                 }
                 // 主题循环切换：跟随系统 → 浅色 → 深色
                 IconButton(onClick = { onThemeModeChange(themeMode.next()) }) {
@@ -621,49 +639,8 @@ fun MainScreen(
                                     )
                                 },
                                 onDownloadEverything = { variant ->
-                                    // 混合推文一键下载全部：选中画质视频 + 全部图片，聚合进度
-                                    val tweetId =
-                                        TweetParser.extractTweetId(card.url) ?: "media"
-                                    val videoId =
-                                        VideoDownloader.download(context, tweetId, variant)
-                                    val photoIds = VideoDownloader.downloadPhotos(
-                                        context, tweetId,
-                                        card.result.photos.mapIndexed { i, p -> i to p },
-                                    )
-                                    recordHistory(
-                                        HistoryEntry(
-                                            ids = listOf(videoId) + photoIds,
-                                            title = urlLabel(card.url),
-                                            quality = "${variant.quality} + 图片",
-                                            time = System.currentTimeMillis(),
-                                            location = "Movies 与 Pictures/XVideoDownloader",
-                                            kind = "mixed",
-                                            mediaUrl = variant.url,
-                                            thumbUrl = card.result.posterUrl
-                                                ?: card.result.photos.firstOrNull()?.url.orEmpty(),
-                                            files = listOf(
-                                                HistoryFile(
-                                                    VideoDownloader.videoFileName(tweetId, variant.quality),
-                                                    "Movies/XVideoDownloader",
-                                                )
-                                            ) + card.result.photos.mapIndexed { i, p ->
-                                                HistoryFile(
-                                                    VideoDownloader.photoFileName(tweetId, i, p.url),
-                                                    "Pictures/XVideoDownloader",
-                                                )
-                                            },
-                                        )
-                                    )
-                                    setCard(
-                                        card.url,
-                                        card.copy(
-                                            download = DownloadUi(
-                                                listOf(videoId) + photoIds,
-                                                "全部", DlStatus.Running(0),
-                                                location = "Movies 与 Pictures/XVideoDownloader",
-                                            )
-                                        ),
-                                    )
+                                    // 混合推文一键下载全部：选中画质视频 + 全部图片
+                                    downloadCard(card, variant)
                                 },
                                 onDownloadPhoto = { photo, index ->
                                     val tweetId =
@@ -700,43 +677,7 @@ fun MainScreen(
                                     )
                                 },
                                 onDownloadAllPhotos = {
-                                    val photos = card.result.photos
-                                    if (photos.isNotEmpty()) {
-                                        val tweetId =
-                                            TweetParser.extractTweetId(card.url) ?: "photo"
-                                        val ids = VideoDownloader.downloadPhotos(
-                                            context, tweetId,
-                                            photos.mapIndexed { i, p -> i to p },
-                                        )
-                                        recordHistory(
-                                            HistoryEntry(
-                                                ids = ids,
-                                                title = urlLabel(card.url),
-                                                quality = "全部图片 ${photos.size} 张",
-                                                time = System.currentTimeMillis(),
-                                                location = "Pictures/XVideoDownloader",
-                                                kind = "photo",
-                                                mediaUrl = photos.first().url,
-                                                thumbUrl = photos.first().url,
-                                                files = photos.mapIndexed { i, p ->
-                                                    HistoryFile(
-                                                        VideoDownloader.photoFileName(tweetId, i, p.url),
-                                                        "Pictures/XVideoDownloader",
-                                                    )
-                                                },
-                                            )
-                                        )
-                                        setCard(
-                                            card.url,
-                                            card.copy(
-                                                download = DownloadUi(
-                                                    ids, "全部图片 ${photos.size} 张",
-                                                    DlStatus.Running(0),
-                                                    location = "Pictures/XVideoDownloader",
-                                                )
-                                            ),
-                                        )
-                                    }
+                                    downloadCard(card)
                                 },
                             )
                         }
@@ -769,23 +710,45 @@ fun MainScreen(
                 }
             }
 
-            // 解析按钮（最底部，单手点击舒适）
-            Button(
-                onClick = { startParse(links) },
-                enabled = !parsing && links.isNotEmpty(),
-                shape = CircleShape,
-                modifier = Modifier
+            // 解析按钮（最底部）+ 一键下载全部解析结果
+            Row(
+                Modifier
                     .fillMaxWidth()
-                    .padding(top = 10.dp)
-                    .height(48.dp),
+                    .padding(top = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    when {
-                        parsing -> "解析中…"
-                        links.isEmpty() -> "粘贴链接后解析"
-                        else -> "解析 ${links.size} 条链接"
-                    }
-                )
+                Button(
+                    onClick = { startParse(links) },
+                    enabled = !parsing && links.isNotEmpty(),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                ) {
+                    Text(
+                        when {
+                            parsing -> "解析中…"
+                            links.isEmpty() -> "粘贴链接后解析"
+                            else -> "解析 ${links.size} 条链接"
+                        }
+                    )
+                }
+                Button(
+                    onClick = { downloadAll() },
+                    enabled = cards.any { it is CardState.Success && it.download?.status !is DlStatus.Running },
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    modifier = Modifier.height(48.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.Download,
+                        contentDescription = "下载全部",
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("全部下载")
+                }
             }
         }
     }
