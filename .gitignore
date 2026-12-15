@@ -1,1 +1,23 @@
+# Gradle
+.gradle/
+build/
+
+# Android Studio / IDEA
+.idea/
+*.iml
+local.properties
+
+# Kotlin
+*.class
+
+# OS
+.DS_Store
+Thumbs.db
+
+# 构建产物
+*.apk
+*.aab
+!debug-key.keystore
+
+# WorkBuddy 本地数据（截图/日志）
 .workbuddy/
