@@ -27,8 +27,12 @@ object QuickNotify {
     /** 默认态 channel：重要性 MIN，安静地挂在通知栏 */
     private const val CHANNEL_IDLE = "quick_entry"
 
-    /** 识别态 channel：重要性 DEFAULT（显眼），但静音无振动 */
-    private const val CHANNEL_HIT = "quick_entry_hit"
+    /**
+     * 识别态 channel：重要性 HIGH → 系统以横幅（heads-up）形式从顶部弹出，
+     * 静音无振动。id 带 v2：旧版本 DEFAULT 通道重要性创建后不可改，直接换新。
+     */
+    private const val CHANNEL_HIT = "quick_entry_hit_v2"
+    private const val CHANNEL_HIT_LEGACY = "quick_entry_hit"
 
     const val NOTIFICATION_ID = 1001
     private const val REQUEST_CODE = 10
@@ -57,8 +61,10 @@ object QuickNotify {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_IDLE, "快捷入口", NotificationManager.IMPORTANCE_MIN),
             )
-            // 注意：channel 重要性创建后不可改，识别态固定走独立 DEFAULT channel
-            NotificationChannel(CHANNEL_HIT, "识别到链接", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            // 清理旧版本 DEFAULT 通道
+            nm.deleteNotificationChannel(CHANNEL_HIT_LEGACY)
+            // 注意：channel 重要性创建后不可改，识别态固定走独立 HIGH channel
+            NotificationChannel(CHANNEL_HIT, "识别到链接", NotificationManager.IMPORTANCE_HIGH).apply {
                 setSound(null, null)
                 enableVibration(false)
             }.also { nm.createNotificationChannel(it) }

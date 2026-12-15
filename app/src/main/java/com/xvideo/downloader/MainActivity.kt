@@ -244,6 +244,32 @@ private fun extractSharedText(intent: Intent?): String =
     } else ""
 
 /**
+ * 跳转 MIUI 省电策略设置页（把本应用设为「无限制」）。
+ * 依次尝试：powerkeeper 省电策略页 → 安全中心自启动管理 → 通用应用详情页。
+ */
+private fun openBatterySaverSettings(context: Context) {
+    val label = runCatching {
+        context.packageManager.getApplicationLabel(context.applicationInfo).toString()
+    }.getOrNull() ?: context.packageName
+    val intents = listOf(
+        Intent().setComponent(
+            android.content.ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"),
+        ).apply {
+            putExtra("package_name", context.packageName)
+            putExtra("package_label", label)
+        },
+        Intent().setComponent(
+            android.content.ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+        ),
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}")),
+    )
+    for (i in intents) {
+        runCatching { context.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            .onSuccess { return }
+    }
+}
+
+/**
  * 设置面板：快捷下载入口。
  * - 复制链接自动提醒：无障碍服务监听抖音/X 的复制提示 → 悬浮提醒 → 点击跳回自动解析
  *   （Android 10 起后台读剪贴板被系统禁止，无障碍是被系统认可的正规路径之一）
@@ -294,15 +320,23 @@ private fun SettingsSheet(
             // ① 复制链接自动提醒（无障碍）
             SettingRow(
                 title = "复制链接自动提醒",
-                desc = "在抖音/X 里复制链接后弹出悬浮提醒并更新通知栏，点一下自动解析。需在系统设置中开启无障碍（仅监听复制提示，不读取其他内容）。注意：重装应用后需重新开启。",
+                desc = "在抖音/X 里复制链接后弹出悬浮提醒并弹出通知，点一下自动解析。仅监听复制提示，不读取其他内容。注意：重装应用后需重新开启。",
                 status = if (accessibilityOn) "已开启" else "未开启",
                 enabled = accessibilityOn,
             )
-            if (!accessibilityOn) {
-                ActionButton("去开启无障碍服务") {
-                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                }
+            ActionButton("去开启无障碍服务") {
+                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
+            Spacer(Modifier.height(12.dp))
+
+            // ② 后台保活（MIUI 省电策略）：进程被杀后无障碍服务会失效
+            SettingRow(
+                title = "后台保活（省电策略）",
+                desc = "MIUI 杀后台后无障碍服务会失效（悬浮条不再弹出）。建议把省电策略设为「无限制」并允许自启动。",
+                status = "建议设置",
+                enabled = true,
+            )
+            ActionButton("去设置省电策略") { openBatterySaverSettings(context) }
             Spacer(Modifier.height(12.dp))
 
             // ③ 常驻通知（无需权限引导，仅 Android 13+ 通知权限）

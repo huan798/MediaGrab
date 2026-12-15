@@ -36,8 +36,8 @@ class CopyDetectService : AccessibilityService() {
 
     companion object {
         private const val TAG = "CopyDetect"
-        /** 重复提示去抖：同一时间窗内多次复制只提醒一次 */
-        private const val DEBOUNCE_MS = 15_000L
+        /** 重复提示去抖：3 秒内的连续复制只提醒一次（太长会让用户觉得"没反应"） */
+        private const val DEBOUNCE_MS = 3_000L
         private const val AUTO_DISMISS_MS = 6_000L
 
         /** 服务是否已连接（进程内绑定状态） */
