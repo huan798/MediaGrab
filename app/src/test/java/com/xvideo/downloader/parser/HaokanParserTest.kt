@@ -20,6 +20,15 @@ class HaokanParserTest {
         assertNull(HaokanParser.extractVid("https://haokan.baidu.com/"))
     }
 
+    @Test fun shortShareLinkRecognition() {
+        assertTrue(HaokanParser.isHaokanLink("https://mr.baidu.com/r/27Suoys2KIM?f=cp&u=x"))
+        assertNull(HaokanParser.extractVid("https://mr.baidu.com/r/27Suoys2KIM?f=cp&u=x"))
+        assertEquals(
+            "6143471484753504587",
+            HaokanParser.extractVid("https://haokan.baidu.com/v?vid=6143471484753504587&pd=haokan_copylink&context=%7B%7D"),
+        )
+    }
+
     @Test fun stateAndMedia() {
         val state = """
             {"curVideoMeta":{"title":"t","source_name":"作者","duration":676,"poster":"https://f7.baidu.com/x.jpg","clarityUrl":[

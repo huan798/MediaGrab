@@ -1107,7 +1107,7 @@ private fun isSupportedLink(url: String): Boolean =
         url.contains("weibo.com") || url.contains("weibo.cn") || url.contains("://t.cn/") ||
         url.contains("acfun.cn") ||
         url.contains("toutiao.com") || url.contains("ixigua.com") || url.contains("xigua.com") ||
-        url.contains("haokan.baidu.com") ||
+        url.contains("haokan.baidu.com") || url.contains("mr.baidu.com/r/") ||
         url.contains("izuiyou.com") || url.contains("xiaochuankeji.cn") ||
         url.contains("pipix.com") || url.contains("pipixia.com") || url.contains("hulushequ.com") ||
         url.contains("ippzone.com") || url.contains("ippzone.net") || url.contains("pipigx.com") ||

@@ -25,6 +25,13 @@ class WeishiParserTest {
         assertNull(WeishiParser.extractFeedId("https://weishi.qq.com/"))
     }
 
+    @Test fun videoShortLinkRecognition() {
+        assertTrue(WeishiParser.isWeishiLink("https://video.weishi.qq.com/dTDBo0XA"))
+        assertNull(WeishiParser.extractFeedId("https://video.weishi.qq.com/dTDBo0XA"))
+        val loc = "https://isee.weishi.qq.com/ws/app-pages/share/index.html?wxplay=1&id=7btQpTPD81XoNxWcg&dramaid=dEZWZD5Zk0eGHmoy"
+        assertEquals("7btQpTPD81XoNxWcg", WeishiParser.extractFeedId(loc))
+    }
+
     @Test fun qualityLabelUsesShortSide() {
         assertEquals("480P", WeishiParser.qualityLabel(486, 864))
         assertEquals("720P", WeishiParser.qualityLabel(720, 1280))

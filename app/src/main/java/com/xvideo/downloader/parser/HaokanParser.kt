@@ -27,8 +27,10 @@ object HaokanParser {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
+    private val noRedirectClient = client.newBuilder().followRedirects(false).build()
 
-    fun isHaokanLink(url: String): Boolean = url.contains("haokan.baidu.com")
+    fun isHaokanLink(url: String): Boolean =
+        url.contains("haokan.baidu.com") || url.contains("mr.baidu.com/r/")
 
     fun extractVid(text: String): String? =
         Regex("[?&]vid=(\\d+)").find(text)?.groupValues?.get(1)
@@ -36,7 +38,8 @@ object HaokanParser {
 
     suspend fun parse(context: Context, link: String): ParseResult = withContext(Dispatchers.IO) {
         val url = cleanUrl(link.trim())
-        val vid = extractVid(url) ?: throw ParseException("未能从链接中提取好看视频 ID")
+        val vid = extractVid(url) ?: resolveShortLink(url)
+            ?: throw ParseException("未能从链接中提取好看视频 ID")
         val html = fetchPage("https://haokan.baidu.com/v?vid=$vid")
         val root = extractState(html) ?: throw ParseException("好看视频页面未返回数据（可能已删除）")
         val cur = root.optJSONObject("curVideoMeta")
@@ -69,9 +72,29 @@ object HaokanParser {
         val durationMs: Long,
     )
 
+    /** 短链 mr.baidu.com/r/{code} 302 → haokan.baidu.com/v?vid={id}（最多 4 跳）。 */
+    private fun resolveShortLink(url: String): String? {
+        var cur = url
+        repeat(4) {
+            try {
+                val req = Request.Builder().url(cur)
+                    .header("User-Agent", UA)
+                    .build()
+                noRedirectClient.newCall(req).execute().use { resp ->
+                    val loc = resp.header("Location") ?: return null
+                    cur = if (loc.startsWith("http")) loc else java.net.URI(cur).resolve(loc).toString()
+                }
+                extractVid(cur)?.let { return it }
+            } catch (e: Exception) {
+                Log.w(TAG, "短链解析失败：${e.message}")
+                return null
+            }
+        }
+        return null
+    }
+
     /** 抠 `window.__PRELOADED_STATE__ = {...}`（括号配平，跳过字符串）。 */
-    internal fun extractState(html: String): JSONObject? {
-        for (marker in listOf("window.__PRELOADED_STATE__", "window.__INITIAL_STATE__")) {
+    internal fun extractState(html: String): JSONObject? {        for (marker in listOf("window.__PRELOADED_STATE__", "window.__INITIAL_STATE__")) {
             val mi = html.indexOf(marker)
             if (mi < 0) continue
             val eq = html.indexOf('=', mi)

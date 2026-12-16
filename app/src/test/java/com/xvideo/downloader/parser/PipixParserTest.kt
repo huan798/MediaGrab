@@ -51,6 +51,27 @@ class PipixParserTest {
         assertTrue(m.photos.isEmpty())
     }
 
+    @Test fun imagePostUsesNoteMultiImage() {
+        val raw = """
+            {"ppxItemDetail":{"item":{"item_type":1,"content":"为啥现在离婚，女的都喜欢晒离婚证？？","video":null,
+              "author":{"name":"x"},
+              "cover":{"url_list":[{"url":"https://p9-ppx-sign.byteimg.com/cover.jpeg"}]},
+              "note":{"multi_image":[
+                {"width":1125,"height":1500,"url_list":[{"url":"https://p6-ppx-sign.byteimg.com/a.jpeg"}]},
+                {"width":1125,"height":1500,"url_list":[{"url":"https://p3-ppx-sign.byteimg.com/b.jpeg"}]}
+              ]}}}}
+        """.trimIndent()
+        val html = "<script id=\"RENDER_DATA\" type=\"application/json\">${URLEncoder.encode(raw, "UTF-8")}</script>"
+        val root = PipixParser.extractRenderData(html)!!
+        val m = PipixParser.extractMediaFromRender(root)!!
+        assertTrue(m.variants.isEmpty())
+        assertEquals(2, m.photos.size)
+        assertEquals("https://p6-ppx-sign.byteimg.com/a.jpeg", m.photos[0].url)
+        assertEquals(1125, m.photos[0].width)
+        assertEquals(1500, m.photos[0].height)
+        assertEquals(listOf("https://p9-ppx-sign.byteimg.com/cover.jpeg"), m.covers)
+    }
+
     @Test fun imageItemBecomesPhotos() {
         val item = JSONObject(
             """

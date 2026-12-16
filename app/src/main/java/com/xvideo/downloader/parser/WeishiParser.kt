@@ -29,6 +29,7 @@ object WeishiParser {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
+    private val noRedirectClient = client.newBuilder().followRedirects(false).build()
 
     fun isWeishiLink(url: String): Boolean = url.contains("weishi.qq.com")
 
@@ -38,7 +39,8 @@ object WeishiParser {
 
     suspend fun parse(context: Context, link: String): ParseResult = withContext(Dispatchers.IO) {
         val url = cleanUrl(link.trim())
-        val id = extractFeedId(url) ?: throw ParseException("未能从链接中提取微视作品 ID")
+        val id = extractFeedId(url) ?: resolveShortLink(url)
+            ?: throw ParseException("未能从链接中提取微视作品 ID")
         val root = fetchPlayPage(id)
         val feed = root.optJSONObject("rsp_body")?.optJSONArray("feeds")?.optJSONObject(0)
             ?: throw ParseException("微视作品不存在或已删除")
@@ -60,6 +62,26 @@ object WeishiParser {
             mediaId = "ws$id",
             videoCovers = media.covers,
         )
+    }
+
+    /** 短链 video.weishi.qq.com/{code} 302 → isee.weishi.qq.com/.../share/index.html?...&id={feedId}（最多 4 跳）。 */
+    private fun resolveShortLink(url: String): String? {
+        var cur = url
+        repeat(4) {
+            try {
+                val req = Request.Builder().url(cur)
+                    .header("User-Agent", UA)
+                    .build()
+                noRedirectClient.newCall(req).execute().use { resp ->
+                    val loc = resp.header("Location") ?: return null
+                    cur = if (loc.startsWith("http")) loc else java.net.URI(cur).resolve(loc).toString()
+                }
+                extractFeedId(cur)?.let { return it }
+            } catch (e: Exception) {
+                return null
+            }
+        }
+        return null
     }
 
     internal data class WsMedia(

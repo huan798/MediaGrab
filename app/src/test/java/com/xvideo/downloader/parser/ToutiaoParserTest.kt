@@ -25,6 +25,13 @@ class ToutiaoParserTest {
         assertEquals("7649683548529754666", ToutiaoParser.extractItemId("https://m.toutiao.com/a7649683548529754666/"))
     }
 
+    @Test fun shortLinkResolvesToRedirectTarget() {
+        // 分享短链本身无作品 ID，靠 302 Location 取
+        assertNull(ToutiaoParser.extractItemId("https://m.toutiao.com/is/Ed41a4YZ5uU/"))
+        val location = "https://m.toutiao.com/video/7719855017695461907/?app=news_article&share_token=x"
+        assertEquals("7719855017695461907", ToutiaoParser.extractItemId(location))
+    }
+
     @Test fun renderDataDecodesUrlEncodedJson() {
         val raw = """{"type":"","articleInfo":{"title":"测试标题","mediaUser":{"screenName":"作者"},"playAuthTokenV2":"","threadImageList":["https://p3-sign.toutiaoimg.com/a.jpg"],"videoDuration":25,"content":"<p>x</p>"}}"""
         val html = "<html><script id=\"RENDER_DATA\" type=\"application/json\">${URLEncoder.encode(raw, "UTF-8")}</script></html>"

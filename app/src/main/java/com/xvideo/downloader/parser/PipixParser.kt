@@ -111,12 +111,24 @@ object PipixParser {
             ?.takeIf { it.isNotBlank() }?.let { covers.add(httpsify(it)) }
 
         val photos = mutableListOf<PhotoItem>()
-        val images = item.optJSONArray("images") ?: item.optJSONArray("imgs")
-        if (images != null && variants.isEmpty()) {
-            for (i in 0 until images.length()) {
-                val im = images.optJSONObject(i) ?: continue
-                val u = im.optJSONArray("url_list")?.optJSONObject(0)?.optString("url").orEmpty()
-                if (u.isNotBlank()) photos.add(PhotoItem(httpsify(u), im.optInt("width", 0), im.optInt("height", 0)))
+        if (variants.isEmpty()) {
+            // 图文帖（item_type=1）：图片在 note.multi_image[]
+            item.optJSONObject("note")?.optJSONArray("multi_image")?.let { multi ->
+                for (i in 0 until multi.length()) {
+                    val im = multi.optJSONObject(i) ?: continue
+                    val u = im.optJSONArray("url_list")?.optJSONObject(0)?.optString("url").orEmpty()
+                    if (u.isNotBlank()) photos.add(PhotoItem(httpsify(u), im.optInt("width", 0), im.optInt("height", 0)))
+                }
+            }
+        }
+        if (photos.isEmpty() && variants.isEmpty()) {
+            val images = item.optJSONArray("images") ?: item.optJSONArray("imgs")
+            if (images != null) {
+                for (i in 0 until images.length()) {
+                    val im = images.optJSONObject(i) ?: continue
+                    val u = im.optJSONArray("url_list")?.optJSONObject(0)?.optString("url").orEmpty()
+                    if (u.isNotBlank()) photos.add(PhotoItem(httpsify(u), im.optInt("width", 0), im.optInt("height", 0)))
+                }
             }
         }
         if (covers.isEmpty() && photos.isNotEmpty()) covers.add(photos[0].url)

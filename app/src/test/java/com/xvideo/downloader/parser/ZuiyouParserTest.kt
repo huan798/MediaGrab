@@ -21,6 +21,13 @@ class ZuiyouParserTest {
         assertNull(ZuiyouParser.extractPostId("https://www.izuiyou.com/"))
     }
 
+    @Test fun shortShareLinkResolvesViaRedirect() {
+        assertTrue(ZuiyouParser.isZuiyouLink("https://s.izuiyou.com/s/25j7i"))
+        assertNull(ZuiyouParser.extractPostId("https://s.izuiyou.com/s/25j7i"))
+        val loc = "https://share.xiaochuankeji.cn/hybrid/share/post?pid=422303492&vid=2538951898&zy_to=applink"
+        assertEquals("422303492", ZuiyouParser.extractPostId(loc))
+    }
+
     @Test fun videoPostBuildsVariantsAndCover() {
         val post = JSONObject(
             """

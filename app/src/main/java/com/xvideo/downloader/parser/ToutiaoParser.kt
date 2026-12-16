@@ -31,6 +31,7 @@ object ToutiaoParser {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
+    private val noRedirectClient = client.newBuilder().followRedirects(false).build()
 
     fun isToutiaoLink(url: String): Boolean =
         url.contains("toutiao.com") || url.contains("ixigua.com") || url.contains("xigua.com")
@@ -48,7 +49,8 @@ object ToutiaoParser {
 
     suspend fun parse(context: Context, link: String): ParseResult = withContext(Dispatchers.IO) {
         val url = cleanUrl(link.trim())
-        val id = extractItemId(url) ?: throw ParseException("未能从链接中提取头条作品 ID")
+        val id = extractItemId(url) ?: resolveShortLink(url)
+            ?: throw ParseException("未能从链接中提取头条作品 ID")
         var root: JSONObject? = null
         var saw404 = false
         for (cand in candidateUrls(id)) {
@@ -114,6 +116,27 @@ object ToutiaoParser {
         "https://m.toutiao.com/group/$id/",
         "https://m.toutiao.com/item/$id/",
     )
+
+    /** 短链 m.toutiao.com/is/{code} 302 → /video/{id} 或 /article/{id}（最多 4 跳）。 */
+    private fun resolveShortLink(url: String): String? {
+        var cur = url
+        repeat(4) {
+            try {
+                val req = Request.Builder().url(cur)
+                    .header("User-Agent", UA)
+                    .build()
+                noRedirectClient.newCall(req).execute().use { resp ->
+                    val loc = resp.header("Location") ?: return null
+                    cur = if (loc.startsWith("http")) loc else java.net.URI(cur).resolve(loc).toString()
+                }
+                extractItemId(cur)?.let { return it }
+            } catch (e: Exception) {
+                Log.w(TAG, "短链解析失败：${e.message}")
+                return null
+            }
+        }
+        return null
+    }
 
     internal data class TtMeta(
         val title: String,

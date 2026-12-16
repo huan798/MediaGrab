@@ -225,7 +225,8 @@ object VideoDownloader {
             !variant.audioUrl.isNullOrBlank() -> downloadDash(context, mediaId, variant, platform, title)
             variant.isHls || variant.url.contains(".m3u8") ->
                 downloadHls(context, variant, videoFileName(title, mediaId, variant.quality, platform), platform)
-            platform == "Pinterest" -> listOf(
+            // 头条/西瓜 CDN 与 Pinterest 一样会被 MIUI 迅雷引擎拒绝（XL 590/111155），改 OkHttp 直连
+            platform == "Pinterest" || platform == "今日头条" || platform == "西瓜视频" -> listOf(
                 downloadPinimgFile(
                     context, variant.url,
                     videoFileName(title, mediaId, variant.quality, platform),
@@ -336,7 +337,7 @@ object VideoDownloader {
                 if (tmp.length() > 0) contributeToGallery(context, tmp, finalName, isVideo)
                 dashJobs[id] = DlStatus.Done
             } catch (e: Exception) {
-                Log.e(TAG, "Pinterest 直连下载失败：${e.message}")
+                Log.e(TAG, "直连下载失败：${e.message}")
                 dashJobs[id] = DlStatus.Error
             } finally {
                 tmp.delete()
@@ -548,6 +549,13 @@ object VideoDownloader {
         val dirType = if (dir.startsWith("Movies")) Environment.DIRECTORY_MOVIES
         else Environment.DIRECTORY_PICTURES
         val platform = platformOf(url)
+        if (platform == "今日头条" || platform == "西瓜视频") {
+            return downloadPinimgFile(
+                context, url, name,
+                isVideo = dirType == Environment.DIRECTORY_MOVIES,
+                headers = platformHeaders(platform),
+            )
+        }
         if (url.contains(".m3u8") || url.contains("/hls/")) {
             return downloadHls(
                 context,
