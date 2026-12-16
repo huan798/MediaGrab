@@ -105,11 +105,14 @@ import com.xvideo.downloader.download.DownloadUi
 import com.xvideo.downloader.download.HistoryEntry
 import com.xvideo.downloader.download.HistoryFile
 import com.xvideo.downloader.download.VideoDownloader
+import com.xvideo.downloader.parser.AcFunParser
 import com.xvideo.downloader.parser.BilibiliParser
 import com.xvideo.downloader.parser.DouyinParser
+import com.xvideo.downloader.parser.KuaishouParser
 import com.xvideo.downloader.parser.PinterestParser
 import com.xvideo.downloader.parser.TweetParser
 import com.xvideo.downloader.parser.VideoVariant
+import com.xvideo.downloader.parser.WeiboParser
 import com.xvideo.downloader.parser.XhsParser
 import com.xvideo.downloader.service.CopyDetectService
 import com.xvideo.downloader.service.QuickNotify
@@ -489,6 +492,9 @@ fun MainScreen(
                     BilibiliParser.isBilibiliLink(url) -> BilibiliParser.parse(context, url)
                     XhsParser.isXhsLink(url) -> XhsParser.parse(context, url)
                     PinterestParser.isPinterestLink(url) -> PinterestParser.parse(context, url)
+                    KuaishouParser.isKuaishouLink(url) -> KuaishouParser.parse(context, url)
+                    WeiboParser.isWeiboLink(url) -> WeiboParser.parse(context, url)
+                    AcFunParser.isAcFunLink(url) -> AcFunParser.parse(context, url)
                     else -> TweetParser.parse(url, backend)
                 }
                 CardState.Success(url, result)
@@ -1074,6 +1080,7 @@ private val BARE_DOUYIN_REGEX = Regex("v\\.douyin\\.com/[A-Za-z0-9_-]+")
 private val BARE_BILI_REGEX = Regex("b23\\.tv/[A-Za-z0-9]+")
 private val BARE_XHS_REGEX = Regex("xhslink\\.com/[A-Za-z0-9]+")
 private val BARE_PIN_REGEX = Regex("pin\\.it/[A-Za-z0-9]+")
+private val BARE_KS_REGEX = Regex("v\\.kuaishou\\.com/[A-Za-z0-9_-]+")
 
 /** 支持平台：X/Twitter、抖音、哔哩哔哩、小红书、Pinterest（持续扩充） */
 private fun isSupportedLink(url: String): Boolean =
@@ -1081,7 +1088,10 @@ private fun isSupportedLink(url: String): Boolean =
         url.contains("douyin.com") || url.contains("iesdouyin.com") ||
         url.contains("bilibili.com") || url.contains("b23.tv") ||
         url.contains("xiaohongshu.com") || url.contains("xhslink.com") || url.contains("rednote.com") ||
-        url.contains("pinterest.") || url.contains("pin.it")
+        url.contains("pinterest.") || url.contains("pin.it") ||
+        url.contains("kuaishou.com") || url.contains("chenzhongtech.com") || url.contains("gifshow.com") ||
+        url.contains("weibo.com") || url.contains("weibo.cn") || url.contains("://t.cn/") ||
+        url.contains("acfun.cn")
 
 fun extractUrls(text: String): List<String> {
     val withProto = URL_REGEX.findAll(text)
@@ -1091,7 +1101,8 @@ fun extractUrls(text: String): List<String> {
     val bare = BARE_DOUYIN_REGEX.findAll(text).map { "https://${it.value.trimEnd('/')}" } +
         BARE_BILI_REGEX.findAll(text).map { "https://${it.value.trimEnd('/')}" } +
         BARE_XHS_REGEX.findAll(text).map { "https://${it.value.trimEnd('/')}" } +
-        BARE_PIN_REGEX.findAll(text).map { "https://${it.value.trimEnd('/')}" }
+        BARE_PIN_REGEX.findAll(text).map { "https://${it.value.trimEnd('/')}" } +
+        BARE_KS_REGEX.findAll(text).map { "https://${it.value.trimEnd('/')}" }
     return (withProto + bare).distinct().toList()
 }
 
@@ -1101,6 +1112,9 @@ private fun platformOf(url: String): String = when {
     BilibiliParser.isBilibiliLink(url) -> "B站"
     XhsParser.isXhsLink(url) -> "小红书"
     PinterestParser.isPinterestLink(url) -> "Pinterest"
+    KuaishouParser.isKuaishouLink(url) -> "快手"
+    WeiboParser.isWeiboLink(url) -> "微博"
+    AcFunParser.isAcFunLink(url) -> "AcFun"
     else -> "X"
 }
 
@@ -1110,6 +1124,9 @@ private fun fallbackMediaId(url: String): String = when {
     BilibiliParser.isBilibiliLink(url) -> BilibiliParser.extractBvid(url) ?: "bilibili"
     XhsParser.isXhsLink(url) -> XhsParser.extractNoteId(url) ?: "xhs"
     PinterestParser.isPinterestLink(url) -> PinterestParser.extractPinId(url)?.let { "pin$it" } ?: "pin"
+    KuaishouParser.isKuaishouLink(url) -> KuaishouParser.extractKuaishouId(url) ?: "kuaishou"
+    WeiboParser.isWeiboLink(url) -> WeiboParser.extractWeiboId(url) ?: "weibo"
+    AcFunParser.isAcFunLink(url) -> AcFunParser.extractAcfunId(url) ?: "acfun"
     else -> TweetParser.extractTweetId(url) ?: "media"
 }
 
