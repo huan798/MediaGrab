@@ -115,9 +115,11 @@ object WeiboParser {
         mi?.optString("stream_url_hd")?.takeIf { it.isNotBlank() }?.let { raw.add("HD" to absUrl(it)) }
         mi?.optString("stream_url")?.takeIf { it.isNotBlank() }?.let { raw.add("SD" to absUrl(it)) }
 
-        // 按档名去重（保留先出现的 url），再按清晰度分降序
+        // 先按 URL 去重（同链多档名只保留先出现的），再按档名去重（保留先出现的 url），最后按清晰度分降序
+        val seenUrl = HashSet<String>()
         val seenLabel = HashSet<String>()
-        val scored = raw.filter { seenLabel.add(it.first) }
+        val scored = raw.filter { seenUrl.add(it.second) }
+            .filter { seenLabel.add(it.first) }
             .map { (label, u) -> Triple(label, u, scoreOf(label, u)) }
             .sortedByDescending { it.third }
         val variants = scored.map { (label, u, score) ->
@@ -171,7 +173,11 @@ object WeiboParser {
 
     private fun scoreOf(label: String, url: String): Int {
         Regex("(\\d{3,4})[Pp]").find(label)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
-        Regex("template=(\\d+)x(\\d+)").find(url)?.let { return it.groupValues[2].toIntOrNull() ?: 0 }
+        Regex("template=(\\d+)x(\\d+)").find(url)?.let {
+            val w = it.groupValues[1].toIntOrNull() ?: 0
+            val h = it.groupValues[2].toIntOrNull() ?: 0
+            return minOf(w, h)
+        }
         return when (label.uppercase()) {
             "HD" -> 600
             "SD" -> 300

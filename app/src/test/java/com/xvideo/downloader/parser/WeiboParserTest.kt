@@ -56,6 +56,32 @@ class WeiboParserTest {
         assertEquals(62900L, m.durationMs)
     }
 
+    @Test fun realShape_dedupesByUrlAndTemplateScoresShortSide() {
+        val b = "https://f.video.weibocdn.com/b.mp4?label=mp4_hd&template=540x960.24.0"
+        val data = JSONObject(
+            """
+            {
+              "page_info": {
+                "type": "video",
+                "media_info": {"stream_url_hd": "$b", "stream_url": "$b"},
+                "urls": {
+                  "mp4_720p_mp4": "https://f.video.weibocdn.com/a.mp4?label=mp4_720p&template=720x1280.24.0",
+                  "mp4_hd_mp4": "$b",
+                  "mp4_ld_mp4": "$b"
+                }
+              }
+            }
+            """.trimIndent()
+        )
+        val m = WeiboParser.extractMedia(data)
+        assertEquals(2, m.variants.size)
+        assertEquals("720P", m.variants[0].quality)
+        assertEquals("https://f.video.weibocdn.com/a.mp4?label=mp4_720p&template=720x1280.24.0", m.variants[0].url)
+        assertEquals("HD", m.variants[1].quality)
+        assertEquals(b, m.variants[1].url)
+        assertTrue(m.variants.none { it.quality == "LD" || it.quality == "SD" })
+    }
+
     @Test fun album_picsAndPicInfosDedup() {
         val data = JSONObject(
             """
