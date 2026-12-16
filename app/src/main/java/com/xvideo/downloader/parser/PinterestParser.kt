@@ -24,7 +24,9 @@ import java.util.concurrent.TimeUnit
  *    - 图片 pin：images.orig.url（i.pinimg.com/originals 原图，无 Referer 防盗链）
  *    - 视频：顶层 videos.video_list 或 story_pin_data.pages[].blocks[].video.video_list
  *      （Idea Pin 视频埋在 blocks 里，顶层 videos 常为空——实测 V_EXP7 即 720p 渐进式 MP4）
- * 4. 仅 HLS 的 pin：按 CDN 平行路径规则探测 MP4（/videos/hls/ ↔ /videos/720p/）
+ *    - 实测 detailed 字段集常只下发纯 HLS 档（V_HLSV3_MOBILE m3u8），不出渐进式 MP4 档
+ * 4. 仅 HLS 的 pin：iht CDN 解析主列表子档 → /expMp4/..._<w>w.mp4 探测；
+ *    旧式 CDN 仍按平行路径规则探测（/videos/hls/ ↔ /videos/720p/）
  *
  * 已知限制：免登录仅覆盖公开 pin（私密板无解）；机房 IP 拿不到完整数据（家宽/代理无影响）。
  */
@@ -68,8 +70,8 @@ object PinterestParser {
         } catch (e: Exception) {
             // 明确的服务端结论（pin 已删除等）直接告知，不做页面兜底
             if (e is ParseException && e.message?.contains("不存在或已删除") == true) throw e
-            Log.w(TAG, "API 链路失败，回退页面解析：${e.message}")
-            fetchViaPage(pinId)
+            Log.w(TAG, "API 链路失败，回退 pidgets/页面解析：${e.message}")
+            fetchViaPidgets(pinId) ?: fetchViaPage(pinId)
                 ?: throw ParseException(
                     if (e is ParseException) e.message ?: "未获取到 pin 内容" else "未获取到 pin 内容（网络异常或地区限制）",
                 )
@@ -81,41 +83,11 @@ object PinterestParser {
         val author = pin.optJSONObject("pinner")?.optString("username").orEmpty()
             .ifBlank { pin.optJSONObject("board")?.optString("name").orEmpty() }
 
-        val photos = mutableListOf<PhotoItem>()
-        val variants = mutableListOf<VideoVariant>()
-        val covers = mutableListOf<String>()
-        var durationMs = 0L
-
-        // 1) 普通图片 pin：images.orig 原图
-        pin.optJSONObject("images")?.optJSONObject("orig")?.let { orig ->
-            addPhoto(photos, orig.optString("url"), orig.optInt("width", 0), orig.optInt("height", 0))
-        }
-
-        // 2) 视频：顶层 videos.video_list（渐进式 MP4 优先）
-        durationMs = collectVideoVariants(pin.optJSONObject("videos"), variants, covers)
-
-        // 3) Idea Pin：story_pin_data.pages[].blocks[]（图片页 + 视频页）
-        pin.optJSONObject("story_pin_data")?.optJSONArray("pages")?.let { pages ->
-            for (pi in 0 until pages.length()) {
-                val page = pages.optJSONObject(pi) ?: continue
-                page.optJSONObject("image")?.optJSONObject("images")?.let { imgs ->
-                    val orig = imgs.optJSONObject("originals") ?: imgs.optJSONObject("736x")
-                    orig?.let { addPhoto(photos, it.optString("url"), it.optInt("width", 0), it.optInt("height", 0)) }
-                }
-                page.optJSONArray("blocks")?.let { blocks ->
-                    for (bi in 0 until blocks.length()) {
-                        val block = blocks.optJSONObject(bi) ?: continue
-                        val d = collectVideoVariants(block.optJSONObject("video"), variants, covers)
-                        if (durationMs == 0L) durationMs = d
-                        // 图片型 story block（block_type=2）：图片在 block.image.images
-                        block.optJSONObject("image")?.optJSONObject("images")?.let { imgs ->
-                            val orig = imgs.optJSONObject("originals") ?: imgs.optJSONObject("736x")
-                            orig?.let { addPhoto(photos, it.optString("url"), it.optInt("width", 0), it.optInt("height", 0)) }
-                        }
-                    }
-                }
-            }
-        }
+        val media = extractMedia(pin)
+        val photos = media.photos.toMutableList()
+        val variants = media.variants
+        val covers = media.covers
+        val durationMs = media.durationMs
 
         if (variants.isEmpty() && photos.isEmpty()) {
             throw ParseException("该 Pin 未包含可下载的图片或视频")
@@ -139,6 +111,80 @@ object PinterestParser {
             mediaId = "pin$pinId",
             videoCovers = covers,
         )
+    }
+
+    internal data class PinMedia(
+        val photos: List<PhotoItem>,
+        val variants: List<VideoVariant>,
+        val covers: List<String>,
+        val durationMs: Long,
+    )
+
+    /** 从 Pin JSON 提取媒体（纯 JSON 处理，不触网；单测直接覆盖） */
+    internal fun extractMedia(pin: JSONObject): PinMedia {
+        val photos = mutableListOf<PhotoItem>()
+        val variants = mutableListOf<VideoVariant>()
+        val covers = mutableListOf<String>()
+        var durationMs = 0L
+
+        // 1) 视频：顶层 videos.video_list（渐进式 MP4 优先）
+        durationMs = collectVideoVariants(pin.optJSONObject("videos"), variants, covers)
+
+        val storyPages = pin.optJSONObject("story_pin_data")?.optJSONArray("pages")
+        val isStoryPin = storyPages != null && storyPages.length() > 0
+
+        // 2) 普通图片 pin：images.orig 原图。
+        //    视频 pin / Idea Pin 的顶层 images 只是封面图（与视频封面/页图重复），不当图片内容
+        if (!isStoryPin && variants.isEmpty()) {
+            pin.optJSONObject("images")?.optJSONObject("orig")?.let { orig ->
+                addPhoto(photos, orig.optString("url"), orig.optInt("width", 0), orig.optInt("height", 0))
+            }
+        }
+
+        // 3) Idea Pin：story_pin_data.pages[].blocks[]（图片页 + 视频页）
+        if (storyPages != null) {
+            for (pi in 0 until storyPages.length()) {
+                val page = storyPages.optJSONObject(pi) ?: continue
+                val variantsBefore = variants.size
+                page.optJSONArray("blocks")?.let { blocks ->
+                    for (bi in 0 until blocks.length()) {
+                        val block = blocks.optJSONObject(bi) ?: continue
+                        val before = variants.size
+                        var d = collectVideoVariants(block.optJSONObject("video"), variants, covers)
+                        if (variants.size == before) {
+                            // 部分返回里 block.video 为空，视频只在 video_data 里
+                            d = collectVideoVariants(block.optJSONObject("video_data"), variants, covers)
+                        }
+                        if (durationMs == 0L) durationMs = d
+                    }
+                }
+                // 页面级视频兜底：部分 pin 的 block 里没有视频，只有 page.video（多为纯 HLS）
+                if (variants.size == variantsBefore) {
+                    val d = collectVideoVariants(page.optJSONObject("video"), variants, covers)
+                    if (durationMs == 0L) durationMs = d
+                }
+                val pageHasVideo = variants.size > variantsBefore
+                // 视频页的 page.image 只是封面帧（variant.thumbnail 已作封面），不当独立图片下载
+                if (!pageHasVideo) {
+                    page.optJSONObject("image")?.optJSONObject("images")?.let { imgs ->
+                        val orig = imgs.optJSONObject("originals") ?: imgs.optJSONObject("736x")
+                        orig?.let { addPhoto(photos, it.optString("url"), it.optInt("width", 0), it.optInt("height", 0)) }
+                    }
+                }
+                page.optJSONArray("blocks")?.let { blocks ->
+                    for (bi in 0 until blocks.length()) {
+                        val block = blocks.optJSONObject(bi) ?: continue
+                        // 图片型 story block（block_type=2）：图片在 block.image.images
+                        block.optJSONObject("image")?.optJSONObject("images")?.let { imgs ->
+                            val orig = imgs.optJSONObject("originals") ?: imgs.optJSONObject("736x")
+                            orig?.let { addPhoto(photos, it.optString("url"), it.optInt("width", 0), it.optInt("height", 0)) }
+                        }
+                    }
+                }
+            }
+        }
+
+        return PinMedia(photos, variants, covers, durationMs)
     }
 
     // ── 媒体收集 ────────────────────────────────────────────────
@@ -192,8 +238,11 @@ object PinterestParser {
      * 从 video_list 质量码 map 选渐进式 MP4：
      * 实测 V_EXP7 = /720p/ 全片 MP4，V_EXP3~6 = expMp4 短变体（非全片），
      * 故按「路径含 720p/1080p 或键名 V_720P/V_1080P/V_EXP7」优先取一档。
-     * 纯 HLS 时按 CDN 平行路径探测（/videos/hls/ ↔ /videos/<q>/）。
-     * 返回时长（秒）。
+     * video_list 两种形态都要认：
+     * - 扁平：{ "V_720P": {url, ...} }（detailed / pidgets 实测形态）
+     * - 嵌套：{ "V_HLSV4": { "V_720P": {url, ...} }, ... }（video_data 等字段的防御兼容）
+     * 纯 HLS 时按 iht expMp4 约定解析，旧式 CDN 走 /videos/hls/ ↔ /videos/<q>/ 平行路径探测。
+     * 返回时长（毫秒）。
      */
     private fun collectVideoVariants(
         videos: JSONObject?,
@@ -203,15 +252,22 @@ object PinterestParser {
         if (videos == null) return 0L
         val list = videos.optJSONObject("video_list") ?: return 0L
         val entries = mutableListOf<Pair<String, JSONObject>>()
-        val keys = list.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            val v = list.optJSONObject(k) ?: continue
-            if (v.optString("url").isNotBlank()) entries.add(k to v)
+        fun collect(obj: JSONObject, depth: Int) {
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optJSONObject(k) ?: continue
+                if (v.optString("url").isNotBlank()) {
+                    entries.add(k to v)
+                } else if (depth < 2) {
+                    collect(v, depth + 1)
+                }
+            }
         }
+        collect(list, 0)
         if (entries.isEmpty()) return 0L
 
-        val mp4s = entries.filter { (_, v) ->
+        val mp4s = entries.distinctBy { it.second.optString("url") }.filter { (_, v) ->
             val u = v.optString("url")
             !u.contains(".m3u8") && !u.contains("/hls/")
         }.sortedByDescending { (k, v) -> mp4Score(k, v.optString("url")) }
@@ -223,14 +279,7 @@ object PinterestParser {
             variants.add(
                 VideoVariant(
                     // 竖屏（h>w）时 h 非标准画质档（如 640x1138），用分辨率字符串更诚实
-                    quality = when (h) {
-                        2160 -> "4K"
-                        1440 -> "2K"
-                        1080 -> "1080P"
-                        720 -> "720P"
-                        480 -> "480P"
-                        else -> if (h > 0 && w > 0) "${w}×${h}" else "原画"
-                    },
+                    quality = qualityLabel(w, h),
                     bitrate = (h.takeIf { it > 0 } ?: 720) * 10_000,
                     url = v.optString("url"),
                 ),
@@ -239,20 +288,64 @@ object PinterestParser {
             return v.optLong("duration", 0L)
         }
 
-        // 仅 HLS：平行路径探测
+        // 仅 HLS：优先按新版 iht CDN 的 expMp4 约定拼渐进式 MP4，再退回旧式平行路径探测
         val hls = entries.firstOrNull { (_, v) -> v.optString("url").contains(".m3u8") } ?: return 0L
         val m3u8 = hls.second.optString("url")
         val h = hls.second.optInt("height", 0)
+        val thumb = hls.second.optString("thumbnail").takeIf { it.isNotBlank() }
+        val expMp4 = probeIhtExpMp4(m3u8)
+        if (expMp4 != null) {
+            variants.add(expMp4)
+            covers.add(thumb ?: expMp4.url)
+            return hls.second.optLong("duration", 0L)
+        }
         for (quality in listOf("1080p", "720p", "480p")) {
             val mp4Url = m3u8.replace("/hls/", "/$quality/").replace(".m3u8", ".mp4")
             if (probePlayable(mp4Url)) {
                 variants.add(VideoVariant(quality = "${h}P", bitrate = h * 10_000, url = mp4Url))
-                covers.add(hls.second.optString("thumbnail").takeIf { it.isNotBlank() } ?: mp4Url)
+                covers.add(thumb ?: mp4Url)
                 return hls.second.optLong("duration", 0L)
             }
         }
         Log.w(TAG, "HLS 平行路径探测失败：$m3u8")
         return 0L
+    }
+
+    private fun qualityLabel(w: Int, h: Int): String = when (h) {
+        2160 -> "4K"
+        1440 -> "2K"
+        1080 -> "1080P"
+        720 -> "720P"
+        480 -> "480P"
+        else -> if (h > 0 && w > 0) "${w}×${h}" else "原画"
+    }
+
+    /**
+     * 新版 iht CDN：HLS 主列表（/videos/iht/hls/.../<hash>.m3u8）列出
+     * _240w/_360w/_540w/_720w 等子档，每档都有同名渐进式 MP4：
+     * /videos/iht/expMp4/.../<hash>_<w>w.mp4（实测 720w 为全片、可 Range 206）。
+     * 取主列表里分辨率最高的一档探测，可用则返回对应 variant；布局不符返回 null。
+     */
+    private fun probeIhtExpMp4(m3u8: String): VideoVariant? {
+        if (!m3u8.contains("/iht/hls/")) return null
+        val master = try {
+            val req = Request.Builder().url(m3u8).header("User-Agent", UA).build()
+            client.newCall(req).execute().use { resp -> if (resp.isSuccessful) resp.body?.string() else null }
+        } catch (e: Exception) {
+            Log.d(TAG, "HLS 主列表获取失败 $m3u8: ${e.message}")
+            null
+        } ?: return null
+        // 子档行形如: RESOLUTION=720x1280,...\n<hash>_720w.m3u8
+        val best = Regex("""RESOLUTION=(\d+)x(\d+)[^\n]*\n\s*[^\n]*?_(\d+)w\.m3u8""")
+            .findAll(master)
+            .map { Triple(it.groupValues[1].toInt(), it.groupValues[2].toInt(), it.groupValues[3].toInt()) }
+            .maxByOrNull { it.second } ?: return null
+        val (rw, rh, w) = best
+        val base = m3u8.replace("/iht/hls/", "/iht/expMp4/")
+        if (!base.endsWith(".m3u8")) return null
+        val mp4Url = base.removeSuffix(".m3u8") + "_${w}w.mp4"
+        if (!probePlayable(mp4Url)) return null
+        return VideoVariant(quality = qualityLabel(rw, rh), bitrate = rh * 10_000, url = mp4Url)
     }
 
     /** MP4 档位评分：全片档（720p/1080p 路径或 V_720P/V_1080P/V_EXP7 键）优先，其次按分辨率 */
@@ -342,6 +435,55 @@ object PinterestParser {
     } catch (e: Exception) {
         Log.w(TAG, "Cookie 引导失败：${e.message}")
         ""
+    }
+
+    /**
+     * pidgets 兜底（PinResource 被风控 403 时仍可用，实测机房 IP 也能到达）：
+     * widgets.pinterest.com/v3/pidgets/pins/info/?pin_ids=<id>
+     * 是 detailed 的子集：无 title；图片最大 564x（路径下标可换成 originals 原图）；
+     * pinner 无 username（从 profile_url 末段取）。归一化后交给 extractMedia。
+     */
+    private fun fetchViaPidgets(pinId: String): JSONObject? = try {
+        val req = Request.Builder()
+            .url("https://widgets.pinterest.com/v3/pidgets/pins/info/?pin_ids=$pinId")
+            .header("User-Agent", UA)
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) null else {
+                val data = JSONObject(resp.body?.string() ?: "").optJSONArray("data")
+                data?.optJSONObject(0)?.takeIf { it.optString("id") == pinId }?.let { normalizePidgetsPin(it) }
+            }
+        }
+    } catch (e: Exception) {
+        Log.w(TAG, "pidgets 兜底失败：${e.message}")
+        null
+    }
+
+    private fun normalizePidgetsPin(pin: JSONObject): JSONObject {
+        pin.optJSONObject("images")?.let { images ->
+            if (images.optJSONObject("orig") == null) {
+                val best = images.keys().asSequence()
+                    .mapNotNull { k -> images.optJSONObject(k)?.let { k to it } }
+                    .maxByOrNull { it.second.optInt("width", 0) }
+                if (best != null) {
+                    val origUrl = Regex("/(236x|237x|474x|564x|736x|750x|600x315|170x)/")
+                        .replace(best.second.optString("url"), "/originals/")
+                    images.put(
+                        "orig",
+                        JSONObject().put("url", origUrl)
+                            .put("width", best.second.optInt("width", 0))
+                            .put("height", best.second.optInt("height", 0)),
+                    )
+                }
+            }
+        }
+        pin.optJSONObject("pinner")?.let { pinner ->
+            if (pinner.optString("username").isBlank()) {
+                val uname = pinner.optString("profile_url").trimEnd('/').substringAfterLast('/')
+                if (uname.isNotBlank()) pinner.put("username", uname)
+            }
+        }
+        return pin
     }
 
     /** 页面兜底：抓 pin 页解析 __PWS_DATA__（部分页面会把数据内嵌） */

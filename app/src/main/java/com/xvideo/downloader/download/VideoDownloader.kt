@@ -164,11 +164,47 @@ object VideoDownloader {
         context: Context, mediaId: String, variant: VideoVariant,
         platform: String = "X", title: String = "",
     ): List<Long> =
-        if (variant.audioUrl.isNullOrBlank()) {
-            listOf(download(context, mediaId, variant, platform, title))
-        } else {
-            downloadDash(context, mediaId, variant, platform, title)
+        when {
+            !variant.audioUrl.isNullOrBlank() -> downloadDash(context, mediaId, variant, platform, title)
+            platform == "Pinterest" -> listOf(
+                downloadPinimgFile(
+                    context, variant.url,
+                    videoFileName(title, mediaId, variant.quality, platform),
+                    isVideo = true, headers = platformHeaders(platform),
+                ),
+            )
+            else -> listOf(download(context, mediaId, variant, platform, title))
         }
+
+    /**
+     * Pinterest 直链 OkHttp 直下（绕开 MIUI 迅雷引擎）：
+     * 实测 VPN 环境下 DownloadManager（XL 引擎）对 pinimg CDN 30s 连接超时
+     * 返回 152 RESOURCE CONNECT ERROR，而 App 内 OkHttp 可达同一 URL
+     * → 复用 DASH 的 httpDownload + MediaStore 入库路，进度挂在 dashJobs 注册表。
+     */
+    private fun downloadPinimgFile(
+        context: Context, url: String, finalName: String, isVideo: Boolean,
+        headers: Map<String, String>,
+    ): Long {
+        val id = nextSyntheticId.getAndDecrement()
+        dashJobs[id] = DlStatus.Running(0)
+        val dir = File(context.getExternalFilesDir(null), "direct").apply { mkdirs() }
+        val ext = if (isVideo) "mp4" else photoExtension(finalName)
+        val tmp = File(dir, "${System.currentTimeMillis()}_${-id}.$ext")
+        mergeScope.launch {
+            try {
+                httpDownload(url, headers, tmp) { p -> dashJobs[id] = DlStatus.Running(p) }
+                if (tmp.length() > 0) contributeToGallery(context, tmp, finalName, isVideo)
+                dashJobs[id] = DlStatus.Done
+            } catch (e: Exception) {
+                Log.e(TAG, "Pinterest 直连下载失败：${e.message}")
+                dashJobs[id] = DlStatus.Error
+            } finally {
+                tmp.delete()
+            }
+        }
+        return id
+    }
 
     /**
      * DASH 双流下载（OkHttp 直连，绕开 MIUI 迅雷引擎）：视频轨 + 音频轨并行
@@ -257,28 +293,35 @@ object VideoDownloader {
     }
 
     /**
-     * 把合成好的文件入库到 Movies/XVideoDownloader/：
+     * 把下载好的文件入库到公共目录（视频 Movies/XVideoDownloader、图片 Pictures/XVideoDownloader）：
      * Android 10+ 走 MediaStore 贡献（scoped storage 合规路径）；
      * 9 及以下直接写公共目录。入库后触发媒体扫描。
      */
-    private fun contributeToGallery(context: Context, src: File, finalName: String) {
-        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+    private fun contributeToGallery(context: Context, src: File, finalName: String, isVideo: Boolean = true) {
+        val dirType = if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
+        val mime = if (isVideo) "video/mp4" else "image/${photoExtension(finalName)}"
+        val dir = Environment.getExternalStoragePublicDirectory(dirType)
         val target = File(dir, "XVideoDownloader/$finalName")
         try {
             if (Build.VERSION.SDK_INT >= 29) {
                 val resolver = context.contentResolver
                 val values = ContentValues().apply {
-                    put(MediaStore.Video.Media.DISPLAY_NAME, finalName)
-                    put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                    put(
-                        MediaStore.Video.Media.RELATIVE_PATH,
-                        Environment.DIRECTORY_MOVIES + "/XVideoDownloader",
-                    )
+                    if (isVideo) {
+                        put(MediaStore.Video.Media.DISPLAY_NAME, finalName)
+                        put(MediaStore.Video.Media.MIME_TYPE, mime)
+                        put(MediaStore.Video.Media.RELATIVE_PATH, dirType + "/XVideoDownloader")
+                    } else {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, finalName)
+                        put(MediaStore.Images.Media.MIME_TYPE, mime)
+                        put(MediaStore.Images.Media.RELATIVE_PATH, dirType + "/XVideoDownloader")
+                    }
                 }
-                val uri = resolver.insert(
-                    MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
-                    values,
-                ) ?: return
+                val collection = if (isVideo) {
+                    MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                } else {
+                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                }
+                val uri = resolver.insert(collection, values) ?: return
                 resolver.openOutputStream(uri)?.use { out ->
                     src.inputStream().use { it.copyTo(out) }
                 } ?: return
@@ -287,9 +330,7 @@ object VideoDownloader {
                 if (target.exists()) target.delete()
                 src.copyTo(target, overwrite = true)
             }
-            MediaScannerConnection.scanFile(
-                context, arrayOf(target.absolutePath), arrayOf("video/mp4"), null,
-            )
+            MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), arrayOf(mime), null)
         } catch (_: Exception) {
         }
     }
@@ -312,6 +353,13 @@ object VideoDownloader {
         platform: String = "X",
         title: String = "",
     ): List<Long> {
+        if (platform == "Pinterest") {
+            val headers = platformHeaders(platform)
+            return photos.map { (index, photo) ->
+                val name = photoFileName(title, mediaId, index, photo.url, platform)
+                downloadPinimgFile(context, photo.url, name, isVideo = false, headers = headers)
+            }
+        }
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         return photos.map { (index, photo) ->
             val name = photoFileName(title, mediaId, index, photo.url, platform)

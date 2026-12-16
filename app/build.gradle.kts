@@ -12,8 +12,8 @@ android {
         applicationId = "com.xvideo.downloader"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.3.0"
+        versionCode = 6
+        versionName = "1.3.1"
     }
 
     buildTypes {
@@ -60,4 +60,6 @@ dependencies {
 
     // 视频缩略图（封面）
     implementation("io.coil-kt:coil-compose:2.7.0")
+
+    testImplementation("junit:junit:4.13.2")
 }
