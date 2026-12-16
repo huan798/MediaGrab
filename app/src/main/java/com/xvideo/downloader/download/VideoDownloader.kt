@@ -115,6 +115,18 @@ object VideoDownloader {
             "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
             "Referer" to "https://www.xiaohongshu.com/",
         )
+        "快手" -> mapOf(
+            "User-Agent" to "Mozilla/5.0 (Linux; Android 12; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+            "Referer" to "https://v.kuaishou.com/",
+        )
+        "微博" -> mapOf(
+            "User-Agent" to "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Referer" to "https://weibo.com/",
+        )
+        "AcFun" -> mapOf(
+            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Referer" to "https://www.acfun.cn/",
+        )
         "Pinterest" -> mapOf(
             "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
         )
@@ -131,6 +143,10 @@ object VideoDownloader {
         url.contains("bilibili") || url.contains("b23.tv") || url.contains("hdslb") -> "B站"
         url.contains("xiaohongshu") || url.contains("xhscdn") -> "小红书"
         url.contains("pinterest") || url.contains("pinimg") -> "Pinterest"
+        url.contains("kuaishou") || url.contains("chenzhongtech") || url.contains("gifshow") ||
+            url.contains("kwimgs") || url.contains("kwaicdn") || url.contains("yximgs") -> "快手"
+        url.contains("weibo") || url.contains("weibocdn") || url.contains("sinaimg") -> "微博"
+        url.contains("acfun") -> "AcFun"
         else -> "X"
     }
 
