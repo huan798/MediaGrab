@@ -170,9 +170,31 @@ object BilibiliParser {
 
         val variants = mutableListOf<VideoVariant>()
 
-        // DASH（完整正片才有）：最高档视频流 + 最高码率音频流
+        // 免登录 1080P：PGC 接口匿名只下发 480P/360P（dash 仅 [16,32]），
+        // 但番剧/纪录片每集有独立 aid，用 UGC playurl + try_look=1（avid+cid）可拿 1080P DASH
+        // （实测免费/限免集 → dash [16,32,64,80]；会员专享集 UGC 返回 -404，只能 PGC 试看）
         if (!preview) {
-            dashVariant(res.optJSONObject("dash"))?.let { variants.add(it) }
+            val epAid = ep?.optLong("aid", 0L)?.takeIf { it > 0L }
+            if (epAid != null && cid != null) {
+                try {
+                    val ugc = getJson(
+                        "https://api.bilibili.com/x/player/playurl" +
+                            "?avid=$epAid&cid=$cid&qn=80&fnval=4048&fnver=0&fourk=1&try_look=1",
+                        REFERER, buvid(),
+                    )
+                    if (ugc.optInt("code") == 0) {
+                        dashVariant(ugc.optJSONObject("data")?.optJSONObject("dash"))?.let { variants.add(it) }
+                    } else {
+                        Log.w(TAG, "番剧 UGC try_look 未放行（code=${ugc.optInt("code")}）")
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "番剧 UGC try_look 失败：${e.message}")
+                }
+            }
+            // PGC 自身 DASH 兜底（免费集匿名仅 480P/360P）
+            if (variants.isEmpty()) {
+                dashVariant(res.optJSONObject("dash"))?.let { variants.add(it) }
+            }
         }
 
         // durl（试看片段；或 DASH 不可用时的兜底）
@@ -189,8 +211,9 @@ object BilibiliParser {
             if (u.isNotBlank()) {
                 val q = res.optInt("quality", 0)
                 val desc = when (q) {
-                    32 -> "360P"
-                    16 -> "240P"
+                    32 -> "480P"
+                    16 -> "360P"
+                    6 -> "240P"
                     else -> "${q}P"
                 }
                 val label = if (preview) "试看片段（会员专享）$desc" else "${desc} MP4"
@@ -489,7 +512,7 @@ object BilibiliParser {
      * 从 dash JSON 选流：视频取最高 qn（同档优先 AVC codecid=7 保证兼容性），
      * 音频取最高码率。返回 VideoVariant（audioUrl 非空 → 走合成链路）。
      */
-    private fun dashVariant(dash: JSONObject?): VideoVariant? {
+    internal fun dashVariant(dash: JSONObject?): VideoVariant? {
         if (dash == null) return null
         val vids = dash.optJSONArray("video") ?: return null
         if (vids.length() == 0) return null
@@ -529,6 +552,8 @@ object BilibiliParser {
             80 -> "1080P 高清"
             74 -> "720P60"
             64 -> "720P 高清"
+            32 -> "480P 清晰"
+            16 -> "360P 流畅"
             else -> "${qn}P"
         }
         return VideoVariant(
