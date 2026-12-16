@@ -182,6 +182,7 @@ object VideoDownloader {
     ): List<Long> =
         when {
             !variant.audioUrl.isNullOrBlank() -> downloadDash(context, mediaId, variant, platform, title)
+            variant.isHls || variant.url.contains(".m3u8") -> downloadHls(context, mediaId, variant, platform, title)
             platform == "Pinterest" -> listOf(
                 downloadPinimgFile(
                     context, variant.url,
@@ -191,6 +192,87 @@ object VideoDownloader {
             )
             else -> listOf(download(context, mediaId, variant, platform, title))
         }
+
+    /**
+     * HLS(m3u8) 下载：拉播放列表 → 顺序下全部分片拼接成 .ts → TsMuxer 转封装 MP4 → 入库。
+     * 进度/完成/失败挂 dashJobs 合成 id（与 DASH/Pinterest 直连同一套路）。
+     * 转封装失败降级：把拼接好的 .ts 按原名（.mp4 后缀）入库（ExoPlayer 按内容嗅探可播）。
+     */
+    private fun downloadHls(
+        context: Context, mediaId: String, variant: VideoVariant,
+        platform: String, title: String,
+    ): List<Long> {
+        val id = nextSyntheticId.getAndDecrement()
+        dashJobs[id] = DlStatus.Running(0)
+        val headers = platformHeaders(platform)
+        val finalName = videoFileName(title, mediaId, variant.quality, platform)
+        val dir = File(context.getExternalFilesDir(null), "hls").apply { mkdirs() }
+        val tsFile = File(dir, "${System.currentTimeMillis()}_${-id}.ts")
+        val mp4File = File(dir, "${System.currentTimeMillis()}_${-id}_out.mp4")
+        mergeScope.launch {
+            try {
+                val segments = parseHlsSegments(variant.url, headers)
+                if (segments.isEmpty()) throw IOException("m3u8 无可用分片")
+                tsFile.outputStream().use { os ->
+                    segments.forEachIndexed { idx, segUrl ->
+                        val req = Request.Builder().url(segUrl)
+                            .apply { headers.forEach { (k, v) -> header(k, v) } }.build()
+                        http.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) throw IOException("分片 HTTP ${resp.code}")
+                            resp.body?.byteStream()?.use { it.copyTo(os) } ?: throw IOException("分片空响应体")
+                        }
+                        dashJobs[id] = DlStatus.Running(((idx + 1) * 100 / segments.size).coerceIn(0, 99))
+                    }
+                }
+                val remuxed = TsMuxer.remux(tsFile.absolutePath, mp4File.absolutePath)
+                if (remuxed && mp4File.length() > 0) {
+                    contributeToGallery(context, mp4File, finalName, isVideo = true)
+                } else {
+                    Log.w(TAG, "TS 转封装失败，降级保存 ts 原文件")
+                    contributeToGallery(context, tsFile, finalName, isVideo = true)
+                }
+                dashJobs[id] = DlStatus.Done
+            } catch (e: Exception) {
+                Log.e(TAG, "HLS 下载失败：${e.message}")
+                dashJobs[id] = DlStatus.Error
+            } finally {
+                tsFile.delete(); mp4File.delete()
+            }
+        }
+        return listOf(id)
+    }
+
+    /** 拉 m3u8（主列表则取最高 BANDWIDTH 的变体再拉），返回分片绝对 URL 列表（跳过 # 行、相对地址解析） */
+    private fun parseHlsSegments(playlistUrl: String, headers: Map<String, String>): List<String> {
+        val text = httpGetText(playlistUrl, headers)
+        val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.any { it.startsWith("#EXT-X-STREAM-INF") }) {
+            val candidates = mutableListOf<Pair<Int, String>>() // bandwidth, url
+            var pendingBw = 0
+            for (line in lines) {
+                if (line.startsWith("#EXT-X-STREAM-INF")) {
+                    pendingBw = Regex("BANDWIDTH=(\\d+)").find(line)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                } else if (!line.startsWith("#")) {
+                    candidates.add(pendingBw to absUrl(playlistUrl, line))
+                }
+            }
+            val best = candidates.maxByOrNull { it.first }?.second ?: return emptyList()
+            return parseHlsSegments(best, headers)
+        }
+        return lines.filter { !it.startsWith("#") }.map { absUrl(playlistUrl, it) }
+    }
+
+    private fun httpGetText(url: String, headers: Map<String, String>): String {
+        val req = Request.Builder().url(url)
+            .apply { headers.forEach { (k, v) -> header(k, v) } }.build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+            return resp.body?.string() ?: throw IOException("空响应体")
+        }
+    }
+
+    private fun absUrl(base: String, loc: String): String =
+        if (loc.startsWith("http")) loc else java.net.URI(base).resolve(loc).toString()
 
     /**
      * Pinterest 直链 OkHttp 直下（绕开 MIUI 迅雷引擎）：
