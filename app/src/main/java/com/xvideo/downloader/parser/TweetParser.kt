@@ -20,6 +20,7 @@ data class VideoVariant(
     val url: String,       // mp4 直链；DASH 时为纯视频流地址
     val group: Int = 0,    // 所属视频序号（图集多视频时 0,1,2...；单视频恒为 0）
     val audioUrl: String? = null, // DASH 音频流地址；非空表示需要 ffmpeg 合成后再入库
+    val isHls: Boolean = false,   // HLS(m3u8) 地址：预览走 ExoPlayer HLS，下载走 downloadHls
 )
 
 /** 一张静态图片（已升级为原图直链） */

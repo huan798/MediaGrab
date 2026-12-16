@@ -12,8 +12,8 @@ android {
         applicationId = "com.xvideo.downloader"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.3.1"
+        versionCode = 7
+        versionName = "1.4.0"
     }
 
     buildTypes {
@@ -49,6 +49,7 @@ dependencies {
 
     // 播放
     implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.4.1")   // 新增：AcFun m3u8 预览
     implementation("androidx.media3:media3-ui:1.4.1")
 
     // 网络
