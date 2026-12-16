@@ -172,8 +172,12 @@ object VideoDownloader {
         return dm.enqueue(request)
     }
 
+    /** 预览播放器等外部消费者：按链接/直链所属平台取 CDN 请求头 */
+    fun requestHeadersForUrl(url: String): Map<String, String> = platformHeaders(platformOf(url))
+
     /**
-     * 统一下载入口：普通单文件直下；DASH（audioUrl 非空）双流下载后无损合成入库。
+     * 统一下载入口：普通单文件直下；DASH（audioUrl 非空）双流下载后无损合成入库；
+     * HLS（isHls 或 .m3u8 链接）拉分片拼接 + TsMuxer 转封装入库。
      * 返回 DownloadManager 任务 id 列表（UI 进度聚合用）。
      */
     fun downloadIds(
@@ -182,7 +186,8 @@ object VideoDownloader {
     ): List<Long> =
         when {
             !variant.audioUrl.isNullOrBlank() -> downloadDash(context, mediaId, variant, platform, title)
-            variant.isHls || variant.url.contains(".m3u8") -> downloadHls(context, mediaId, variant, platform, title)
+            variant.isHls || variant.url.contains(".m3u8") ->
+                downloadHls(context, variant, videoFileName(title, mediaId, variant.quality, platform), platform)
             platform == "Pinterest" -> listOf(
                 downloadPinimgFile(
                     context, variant.url,
@@ -199,13 +204,11 @@ object VideoDownloader {
      * 转封装失败降级：把拼接好的 .ts 按原名（.mp4 后缀）入库（ExoPlayer 按内容嗅探可播）。
      */
     private fun downloadHls(
-        context: Context, mediaId: String, variant: VideoVariant,
-        platform: String, title: String,
+        context: Context, variant: VideoVariant, finalName: String, platform: String,
     ): List<Long> {
         val id = nextSyntheticId.getAndDecrement()
         dashJobs[id] = DlStatus.Running(0)
         val headers = platformHeaders(platform)
-        val finalName = videoFileName(title, mediaId, variant.quality, platform)
         val dir = File(context.getExternalFilesDir(null), "hls").apply { mkdirs() }
         val tsFile = File(dir, "${System.currentTimeMillis()}_${-id}.ts")
         val mp4File = File(dir, "${System.currentTimeMillis()}_${-id}_out.mp4")
@@ -224,6 +227,7 @@ object VideoDownloader {
                         dashJobs[id] = DlStatus.Running(((idx + 1) * 100 / segments.size).coerceIn(0, 99))
                     }
                 }
+                if (tsFile.length() <= 0L) throw IOException("分片内容为空")
                 val remuxed = TsMuxer.remux(tsFile.absolutePath, mp4File.absolutePath)
                 if (remuxed && mp4File.length() > 0) {
                     contributeToGallery(context, mp4File, finalName, isVideo = true)
@@ -502,13 +506,21 @@ object VideoDownloader {
         }.getOrDefault(false)
     }
 
-    /** 重新下载：按历史记录里的直链与原名原目录重新入队（各平台自动带专用请求头） */
+    /** 重新下载：按历史记录里的直链与原名原目录重新入队（各平台自动带专用请求头）；HLS(m3u8) 走 HLS 管线 */
     fun redownload(context: Context, url: String, name: String, dir: String): Long {
         val dirType = if (dir.startsWith("Movies")) Environment.DIRECTORY_MOVIES
         else Environment.DIRECTORY_PICTURES
+        val platform = platformOf(url)
+        if (url.contains(".m3u8") || url.contains("/hls/")) {
+            return downloadHls(
+                context,
+                VideoVariant(quality = "", bitrate = 0, url = url, isHls = true),
+                name,
+                platform,
+            ).first()
+        }
         val mime = if (dirType == Environment.DIRECTORY_MOVIES) "video/mp4"
         else "image/${photoExtension(name)}"
-        val platform = platformOf(url)
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         val request = DownloadManager.Request(Uri.parse(url)).apply {
             setTitle(name)

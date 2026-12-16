@@ -53,11 +53,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.xvideo.downloader.download.DlStatus
 import com.xvideo.downloader.download.DownloadUi
+import com.xvideo.downloader.download.VideoDownloader
 import com.xvideo.downloader.parser.ParseResult
 import com.xvideo.downloader.parser.PhotoItem
 import com.xvideo.downloader.parser.VideoVariant
@@ -417,11 +420,18 @@ fun VideoCard(
         ) {
             val context = LocalContext.current
             val player = remember(playing) {
-                ExoPlayer.Builder(context).build().apply {
-                    setMediaItem(MediaItem.fromUri(playing!!.url))
-                    prepare()
-                    playWhenReady = true
-                }
+                val headers = VideoDownloader.requestHeadersForUrl(result.tweetUrl)
+                val httpFactory = DefaultHttpDataSource.Factory()
+                    .setDefaultRequestProperties(headers)
+                    .setAllowCrossProtocolRedirects(true)
+                ExoPlayer.Builder(context)
+                    .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+                    .build()
+                    .apply {
+                        setMediaItem(MediaItem.fromUri(playing!!.url))
+                        prepare()
+                        playWhenReady = true
+                    }
             }
             DisposableEffect(playing) { onDispose { player.release() } }
             Box(

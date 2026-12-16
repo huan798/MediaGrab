@@ -237,8 +237,14 @@ object WeiboParser {
             .header("User-Agent", UA)
             .post(FormBody.Builder().add("cb", "gen_callback").add("fp", fp).build())
             .build()
-        val genText = client.newCall(genReq).execute().use { it.body?.string().orEmpty() }
-        val genJson = genText.substring(genText.indexOf('{'), genText.lastIndexOf('}') + 1)
+        val genText = client.newCall(genReq).execute().use { resp ->
+            if (!resp.isSuccessful) throw ParseException("微博访客票据获取失败")
+            resp.body?.string().orEmpty()
+        }
+        val start = genText.indexOf('{')
+        val end = genText.lastIndexOf('}')
+        if (start < 0 || end <= start) throw ParseException("微博访客票据获取失败")
+        val genJson = genText.substring(start, end + 1)
         val data = runCatching { JSONObject(genJson).optJSONObject("data") }.getOrNull()
         val tid = data?.optString("tid").orEmpty()
         if (tid.isBlank()) throw ParseException("微博访客票据获取失败")
@@ -249,6 +255,7 @@ object WeiboParser {
         var sub = data?.optString("sub").orEmpty()
         var subp = data?.optString("subp").orEmpty()
         client.newCall(incReq).execute().use { resp ->
+            if (!resp.isSuccessful) throw ParseException("微博访客票据获取失败")
             for (line in resp.headers("Set-Cookie")) {
                 val pair = line.substringBefore(';')
                 val idx = pair.indexOf('=')
@@ -263,10 +270,15 @@ object WeiboParser {
         return "SUB=$sub; SUBP=$subp".also { guestCookie = it; guestCookieAt = now }
     }
 
+    private fun clearGuestCookie() {
+        guestCookie = null
+        guestCookieAt = 0L
+    }
+
     private fun fetchComponentByFid(fid: String): JSONObject? {
         val page = "/tv/show/$fid"
         val oidJson = """{"Component_Play_Playinfo":{"oid":"$fid"}}"""
-        fun call(cookie: String) = client.newCall(
+        fun call(cookie: String) = noRedirectClient.newCall(
             Request.Builder()
                 .url("https://weibo.com/tv/api/component?page=${URLEncoder.encode(page, "UTF-8")}")
                 .header("User-Agent", UA)
@@ -278,14 +290,28 @@ object WeiboParser {
         var resp = call(getGuestCookie())
         if (resp.code in 300..399) {
             resp.close()
-            guestCookie = null
+            clearGuestCookie()
             resp = call(getGuestCookie())
+            if (resp.code in 300..399) {
+                resp.close()
+                return null
+            }
         }
-        resp.use {
-            if (!it.isSuccessful) return null
-            val body = it.body?.string() ?: return null
-            return runCatching { JSONObject(body) }.getOrNull()
-                ?.optJSONObject("data")?.optJSONObject("Component_Play_Playinfo")
+        return resp.use {
+            if (!it.isSuccessful) {
+                clearGuestCookie()
+                return null
+            }
+            val body = it.body?.string()
+            val playinfo = body?.let { b ->
+                runCatching { JSONObject(b) }.getOrNull()
+                    ?.optJSONObject("data")?.optJSONObject("Component_Play_Playinfo")
+            }
+            if (playinfo == null || playinfo.optString("mid").isBlank()) {
+                clearGuestCookie()
+                return null
+            }
+            playinfo
         }
     }
 
