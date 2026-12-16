@@ -108,12 +108,19 @@ import com.xvideo.downloader.download.VideoDownloader
 import com.xvideo.downloader.parser.AcFunParser
 import com.xvideo.downloader.parser.BilibiliParser
 import com.xvideo.downloader.parser.DouyinParser
+import com.xvideo.downloader.parser.HaokanParser
 import com.xvideo.downloader.parser.KuaishouParser
 import com.xvideo.downloader.parser.PinterestParser
+import com.xvideo.downloader.parser.PipigxParser
+import com.xvideo.downloader.parser.PipixParser
+import com.xvideo.downloader.parser.PixivParser
+import com.xvideo.downloader.parser.ToutiaoParser
 import com.xvideo.downloader.parser.TweetParser
 import com.xvideo.downloader.parser.VideoVariant
 import com.xvideo.downloader.parser.WeiboParser
+import com.xvideo.downloader.parser.WeishiParser
 import com.xvideo.downloader.parser.XhsParser
+import com.xvideo.downloader.parser.ZuiyouParser
 import com.xvideo.downloader.service.CopyDetectService
 import com.xvideo.downloader.service.QuickNotify
 import com.xvideo.downloader.ui.BlobShape
@@ -495,6 +502,13 @@ fun MainScreen(
                     KuaishouParser.isKuaishouLink(url) -> KuaishouParser.parse(context, url)
                     WeiboParser.isWeiboLink(url) -> WeiboParser.parse(context, url)
                     AcFunParser.isAcFunLink(url) -> AcFunParser.parse(context, url)
+                    ToutiaoParser.isToutiaoLink(url) -> ToutiaoParser.parse(context, url)
+                    HaokanParser.isHaokanLink(url) -> HaokanParser.parse(context, url)
+                    ZuiyouParser.isZuiyouLink(url) -> ZuiyouParser.parse(context, url)
+                    PipixParser.isPipixLink(url) -> PipixParser.parse(context, url)
+                    PipigxParser.isPipigxLink(url) -> PipigxParser.parse(context, url)
+                    WeishiParser.isWeishiLink(url) -> WeishiParser.parse(context, url)
+                    PixivParser.isPixivLink(url) -> PixivParser.parse(context, url)
                     else -> TweetParser.parse(url, backend)
                 }
                 CardState.Success(url, result)
@@ -1091,7 +1105,14 @@ private fun isSupportedLink(url: String): Boolean =
         url.contains("pinterest.") || url.contains("pin.it") ||
         url.contains("kuaishou.com") || url.contains("chenzhongtech.com") || url.contains("gifshow.com") ||
         url.contains("weibo.com") || url.contains("weibo.cn") || url.contains("://t.cn/") ||
-        url.contains("acfun.cn")
+        url.contains("acfun.cn") ||
+        url.contains("toutiao.com") || url.contains("ixigua.com") || url.contains("xigua.com") ||
+        url.contains("haokan.baidu.com") ||
+        url.contains("izuiyou.com") || url.contains("xiaochuankeji.cn") ||
+        url.contains("pipix.com") || url.contains("pipixia.com") || url.contains("hulushequ.com") ||
+        url.contains("ippzone.com") || url.contains("ippzone.net") || url.contains("pipigx.com") ||
+        url.contains("weishi.qq.com") ||
+        url.contains("pixiv.net")
 
 fun extractUrls(text: String): List<String> {
     val withProto = URL_REGEX.findAll(text)
@@ -1115,6 +1136,13 @@ private fun platformOf(url: String): String = when {
     KuaishouParser.isKuaishouLink(url) -> "快手"
     WeiboParser.isWeiboLink(url) -> "微博"
     AcFunParser.isAcFunLink(url) -> "AcFun"
+    ToutiaoParser.isToutiaoLink(url) -> if (ToutiaoParser.isXiguaLink(url)) "西瓜视频" else "今日头条"
+    HaokanParser.isHaokanLink(url) -> "好看视频"
+    ZuiyouParser.isZuiyouLink(url) -> "最右"
+    PipixParser.isPipixLink(url) -> "皮皮虾"
+    PipigxParser.isPipigxLink(url) -> "皮皮搞笑"
+    WeishiParser.isWeishiLink(url) -> "微视"
+    PixivParser.isPixivLink(url) -> "Pixiv"
     else -> "X"
 }
 
@@ -1127,6 +1155,13 @@ private fun fallbackMediaId(url: String): String = when {
     KuaishouParser.isKuaishouLink(url) -> KuaishouParser.extractKuaishouId(url) ?: "kuaishou"
     WeiboParser.isWeiboLink(url) -> WeiboParser.extractWeiboId(url) ?: "weibo"
     AcFunParser.isAcFunLink(url) -> AcFunParser.extractAcfunId(url) ?: "acfun"
+    ToutiaoParser.isToutiaoLink(url) -> ToutiaoParser.extractItemId(url) ?: "toutiao"
+    HaokanParser.isHaokanLink(url) -> HaokanParser.extractVid(url) ?: "haokan"
+    ZuiyouParser.isZuiyouLink(url) -> ZuiyouParser.extractPostId(url) ?: "zuiyou"
+    PipixParser.isPipixLink(url) -> PipixParser.extractItemId(url) ?: "pipix"
+    PipigxParser.isPipigxLink(url) -> PipigxParser.extractPid(url) ?: "pipigx"
+    WeishiParser.isWeishiLink(url) -> WeishiParser.extractFeedId(url) ?: "weishi"
+    PixivParser.isPixivLink(url) -> PixivParser.extractIllustId(url) ?: "pixiv"
     else -> TweetParser.extractTweetId(url) ?: "media"
 }
 

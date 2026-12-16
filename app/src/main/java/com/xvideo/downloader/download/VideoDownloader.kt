@@ -127,6 +127,34 @@ object VideoDownloader {
             "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
             "Referer" to "https://www.acfun.cn/",
         )
+        "今日头条", "西瓜视频" -> mapOf(
+            "User-Agent" to "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+            "Referer" to "https://m.toutiao.com/",
+        )
+        "好看视频" -> mapOf(
+            "User-Agent" to "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+            "Referer" to "https://haokan.baidu.com/",
+        )
+        "最右" -> mapOf(
+            "User-Agent" to "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+            "Referer" to "https://www.izuiyou.com/",
+        )
+        "皮皮虾" -> mapOf(
+            "User-Agent" to "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+            "Referer" to "https://h5.pipix.com/",
+        )
+        "皮皮搞笑" -> mapOf(
+            "User-Agent" to "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+            "Referer" to "https://h5.ippzone.com/",
+        )
+        "微视" -> mapOf(
+            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Referer" to "https://m.weishi.qq.com/",
+        )
+        "Pixiv" -> mapOf(
+            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Referer" to "https://www.pixiv.net/",
+        )
         "Pinterest" -> mapOf(
             "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
         )
@@ -147,6 +175,15 @@ object VideoDownloader {
             url.contains("kwimgs") || url.contains("kwaicdn") || url.contains("yximgs") -> "快手"
         url.contains("weibo") || url.contains("weibocdn") || url.contains("sinaimg") -> "微博"
         url.contains("acfun") -> "AcFun"
+        url.contains("toutiao") || url.contains("ixigua") || url.contains("xigua") ||
+            url.contains("toutiaovod") || url.contains("toutiaostatic") -> "今日头条"
+        url.contains("bdstatic.com") || url.contains("haokan") -> "好看视频"
+        url.contains("izuiyou") || url.contains("xiaochuankeji") || url.contains("zuiyou") -> "最右"
+        url.contains("pipix") || url.contains("hulushequ") ||
+            url.contains("ppxvod") || url.contains("ppx-sign") -> "皮皮虾"
+        url.contains("ippzone") || url.contains("pipigx") || url.contains("szsttkj") -> "皮皮搞笑"
+        url.contains("weishi") -> "微视"
+        url.contains("pixiv") || url.contains("pximg.net") -> "Pixiv"
         else -> "X"
     }
 
@@ -455,7 +492,7 @@ object VideoDownloader {
         platform: String = "X",
         title: String = "",
     ): List<Long> {
-        if (platform == "Pinterest") {
+        if (platform == "Pinterest" || platform == "Pixiv") {
             val headers = platformHeaders(platform)
             return photos.map { (index, photo) ->
                 val name = photoFileName(title, mediaId, index, photo.url, platform)
