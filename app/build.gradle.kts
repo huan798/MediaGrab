@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "com.xvideo.downloader"
+    namespace = "com.mediagrab.downloader"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.xvideo.downloader"
+        applicationId = "com.mediagrab.downloader"
         minSdk = 26
         targetSdk = 35
         versionCode = 11

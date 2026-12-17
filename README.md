@@ -1,4 +1,4 @@
-# XVideoDownloader
+# MediaGrab
 
 X（原 Twitter）视频下载器 Android App。
 
@@ -39,7 +39,7 @@ SDK 与 JDK 均建议安装在 D 盘（本机 C 盘空间紧张）。
 ## 目录结构
 
 ```
-app/src/main/java/com/xvideo/downloader/
+app/src/main/java/com/mediagrab/downloader/
 ├── MainActivity.kt        # 入口 + Compose 界面（singleTask 复用、历史入口）
 ├── parser/
 │   └── TweetParser.kt     # syndication 接口解析推文视频与分辨率
