@@ -2,43 +2,43 @@
 <html lang="zh">
 <head>
 <meta charset="utf-8">
-<title>MediaGrab 图标候选</title>
+<title>MediaGrab 图标候选（AI 生图版）</title>
 <style>
   body{font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif;background:#f3f4f6;margin:0;padding:32px}
   h1{font-size:20px;color:#111827}
   .grid{display:grid;grid-template-columns:repeat(2,minmax(240px,320px));gap:28px}
   .card{background:#fff;border-radius:16px;padding:20px;box-shadow:0 2px 8px rgba(0,0,0,.08);text-align:center}
-  .card svg{width:192px;height:192px;border-radius:36px;transition:transform .15s}
-  .card svg:hover{transform:scale(1.04)}
+  .card img{width:192px;height:192px;border-radius:36px;transition:transform .15s}
+  .card img:hover{transform:scale(1.04)}
   .card h2{font-size:16px;margin:14px 0 4px;color:#111827}
   .card p{font-size:13px;color:#6b7280;margin:0}
   .hint{margin-top:8px}
 </style>
 </head>
 <body>
-<h1>MediaGrab 图标候选（应用图标建议同时参考小尺寸效果，鼠标悬停放大）</h1>
+<h1>MediaGrab 图标候选（gpt-image-2.6 生成，点图片放大查看）</h1>
 <div class="grid">
   <div class="card">
-    <object type="image/svg+xml" data="icon-v1-download-play.svg"></object>
+    <img src="icon-v1-download-play.png" alt="V1">
     <h2>V1 下载箭头 × 播放三角</h2>
-    <p>蓝紫渐变，直观传达「下载视频」</p>
+    <p>蓝紫渐变，箭头嵌入播放键，直观传达「下载视频」</p>
   </div>
   <div class="card">
-    <object type="image/svg+xml" data="icon-v2-aggregate.svg"></object>
+    <img src="icon-v2-aggregate.png" alt="V2">
     <h2>V2 多平台聚合</h2>
-    <p>深靛蓝底 + 四色平台节点，强调多平台</p>
+    <p>深靛蓝底 + 白色播放枢纽 + 四色平台节点</p>
   </div>
   <div class="card">
-    <object type="image/svg+xml" data="icon-v3-bolt-film.svg"></object>
+    <img src="icon-v3-bolt-film.png" alt="V3">
     <h2>V3 闪电 × 胶片</h2>
-    <p>墨绿渐变，速度感 + 影像感</p>
+    <p>墨绿渐变，发光闪电穿过胶片环，速度感 + 影像感</p>
   </div>
   <div class="card">
-    <object type="image/svg+xml" data="icon-v4-m-arrow.svg"></object>
-    <h2>V4 M 字母 + 下载箭头</h2>
-    <p>炭黑底琥珀描边，品牌字母向（MediaGrab）</p>
+    <img src="icon-v4-m-arrow.png" alt="V4">
+    <h2>V4 M 字母（MediaGrab）</h2>
+    <p>炭黑底橙金 M，中央负空间为下载箭头，品牌字母向</p>
   </div>
 </div>
-<p class="hint">选定后告诉我版本号（V1~V4 或要改哪里），我再落成 Android 自适应图标（前景矢量 + 背景纯色，兼容圆角/圆形各种启动器裁切）。</p>
+<p class="hint">选定后告诉我版本号（V1~V4），我落成 Android 自适应图标并重新打包。</p>
 </body>
 </html>

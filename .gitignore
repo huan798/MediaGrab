@@ -21,3 +21,4 @@ Thumbs.db
 
 # WorkBuddy 本地数据（截图/日志）
 .workbuddy/
+.env

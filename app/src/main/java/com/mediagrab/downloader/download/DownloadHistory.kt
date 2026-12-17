@@ -11,7 +11,7 @@ import org.json.JSONObject
 private val Context.historyStore by preferencesDataStore(name = "download_history")
 private val KEY_ENTRIES = stringPreferencesKey("entries")
 
-/** 一个已产出文件：文件名 + 相对目录（"Movies/XVideoDownloader" 或 "Pictures/XVideoDownloader"） */
+/** 一个已产出文件：文件名 + 相对目录（"Movies/MediaGrab" 或 "Pictures/MediaGrab"） */
 data class HistoryFile(val name: String, val dir: String)
 
 /**

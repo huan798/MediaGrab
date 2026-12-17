@@ -571,7 +571,7 @@ fun MainScreen(
             ids += VideoDownloader.downloadIds(context, mediaId, dv, platform = platform, title = result.title)
             files += HistoryFile(
                 VideoDownloader.videoFileName(result.title, mediaId, dv.quality, platform),
-                "Movies/XVideoDownloader",
+                "Movies/MediaGrab",
             )
         }
         if (photos.isNotEmpty()) {
@@ -582,7 +582,7 @@ fun MainScreen(
             files += photos.mapIndexed { i, p ->
                 HistoryFile(
                     VideoDownloader.photoFileName(result.title, mediaId, i, p.url, platform),
-                    "Pictures/XVideoDownloader",
+                    "Pictures/MediaGrab",
                 )
             }
         }
@@ -593,9 +593,9 @@ fun MainScreen(
             else -> "全部图片 ${photos.size} 张"
         }
         val location = when {
-            v != null && photos.isNotEmpty() -> "Movies 与 Pictures/XVideoDownloader"
-            v != null -> "Movies/XVideoDownloader"
-            else -> "Pictures/XVideoDownloader"
+            v != null && photos.isNotEmpty() -> "Movies 与 Pictures/MediaGrab"
+            v != null -> "Movies/MediaGrab"
+            else -> "Pictures/MediaGrab"
         }
         val kind = if (v != null && photos.isNotEmpty()) "mixed"
         else if (v != null) "video" else "photo"
@@ -744,7 +744,7 @@ fun MainScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "下载",
+                    "MediaGrab",
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                 )
@@ -933,7 +933,7 @@ fun MainScreen(
                                             title = card.result.title.take(40),
                                             quality = "原图 · 第 ${index + 1} 张",
                                             time = System.currentTimeMillis(),
-                                            location = "Pictures/XVideoDownloader",
+                                            location = "Pictures/MediaGrab",
                                             kind = "photo",
                                             mediaUrl = photo.url,
                                             thumbUrl = photo.url,
@@ -942,7 +942,7 @@ fun MainScreen(
                                                     VideoDownloader.photoFileName(
                                                         card.result.title, mediaId, index, photo.url, platform
                                                     ),
-                                                    "Pictures/XVideoDownloader",
+                                                    "Pictures/MediaGrab",
                                                 )
                                             ),
                                         )
@@ -952,7 +952,7 @@ fun MainScreen(
                                         card.copy(
                                             download = DownloadUi(
                                                 id, "原图", DlStatus.Running(0),
-                                                location = "Pictures/XVideoDownloader",
+                                                location = "Pictures/MediaGrab",
                                             )
                                         ),
                                     )
@@ -976,7 +976,7 @@ fun MainScreen(
                     shape = RoundedCornerShape(24.dp),
                     placeholder = {
                         Text(
-                            if (links.isEmpty()) "粘贴 X 链接，可一次多条"
+                            if (links.isEmpty()) "粘贴视频/图片链接，可一次多条"
                             else "继续粘贴添加",
                             style = MaterialTheme.typography.bodyMedium,
                         )
@@ -1046,7 +1046,7 @@ private fun EmptyState(modifier: Modifier = Modifier) {
     ) {
         Box(
             Modifier
-                .size(96.dp)
+                .size(104.dp)
                 .clip(BlobShape)
                 .background(MaterialTheme.colorScheme.primaryContainer),
             contentAlignment = Alignment.Center,
@@ -1055,29 +1055,53 @@ private fun EmptyState(modifier: Modifier = Modifier) {
                 Icons.Filled.PlayArrow,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.size(48.dp),
             )
         }
         Spacer(Modifier.height(20.dp))
         Text(
             "粘贴链接，开始下载",
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            "支持 X / Twitter 的视频、动图与图片\n一次可粘贴多条，自动去重",
+            "支持 15+ 平台的视频、图集与文章\n一次可粘贴多条，自动去重",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
+        Spacer(Modifier.height(16.dp))
+        // 平台覆盖 chips：静态展示（与 isSupportedLink/platformOf 同步维护）
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            listOf(
+                "X", "抖音", "B站", "小红书", "Pinterest", "快手", "微博", "AcFun",
+                "头条", "西瓜", "好看", "最右", "皮皮虾", "皮皮搞笑", "微视", "Pixiv",
+            ).forEach { name ->
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    Text(
+                        name,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(16.dp))
         Surface(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
             Text(
-                "从 X App 点「分享」也能直接发到这里",
+                "从其他 App 点「分享」也能直接发到这里",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -1167,7 +1191,7 @@ private fun fallbackMediaId(url: String): String = when {
 
 private fun urlLabel(url: String): String {
     val m = Regex("(?:x|twitter)\\.com/([^/]+)/status", RegexOption.IGNORE_CASE).find(url)
-    return if (m != null) "${m.groupValues[1]} 的视频" else url.take(24)
+    return if (m != null) "${m.groupValues[1]} 的视频" else "${platformOf(url)} · ${url.take(20)}"
 }
 
 /** 面向人的失败原因：技术细节不进 UI */

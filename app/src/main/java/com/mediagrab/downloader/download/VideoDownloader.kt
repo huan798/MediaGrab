@@ -32,11 +32,11 @@ data class DownloadUi(
     val ids: List<Long>,
     val quality: String,
     val status: DlStatus,
-    val location: String = "Movies/XVideoDownloader",
+    val location: String = "Movies/MediaGrab",
 ) {
     constructor(
         id: Long, quality: String, status: DlStatus,
-        location: String = "Movies/XVideoDownloader",
+        location: String = "Movies/MediaGrab",
     ) : this(listOf(id), quality, status, location)
 }
 
@@ -48,8 +48,8 @@ sealed interface DlStatus {
 
 /**
  * 基于系统 DownloadManager 的视频/图片下载。
- * - 视频保存到 公共 Movies/XVideoDownloader/ 目录
- * - 图片保存到 公共 Pictures/XVideoDownloader/ 目录
+ * - 视频保存到 公共 Movies/MediaGrab/ 目录
+ * - 图片保存到 公共 Pictures/MediaGrab/ 目录
  * - 通知栏显示进度，支持断点续传
  * - App 内卡片同步显示进度
  */
@@ -201,7 +201,7 @@ object VideoDownloader {
             setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             setDestinationInExternalPublicDir(
                 Environment.DIRECTORY_MOVIES,
-                "XVideoDownloader/$name"
+                "MediaGrab/$name"
             )
             setAllowedOverMetered(true)
             setAllowedOverRoaming(false)
@@ -349,7 +349,7 @@ object VideoDownloader {
     /**
      * DASH 双流下载（OkHttp 直连，绕开 MIUI 迅雷引擎）：视频轨 + 音频轨并行
      * 下到应用专属目录（免权限），完成后 MediaExtractor/MediaMuxer 无损合成，
-     * 经 MediaStore 入库到 Movies/XVideoDownloader/，临时文件清理。
+     * 经 MediaStore 入库到 Movies/MediaGrab/，临时文件清理。
      * 进度用负数合成 id 挂在 dashJobs 注册表，queryStatus 优先查它。
      */
     private fun downloadDash(
@@ -433,7 +433,7 @@ object VideoDownloader {
     }
 
     /**
-     * 把下载好的文件入库到公共目录（视频 Movies/XVideoDownloader、图片 Pictures/XVideoDownloader）：
+     * 把下载好的文件入库到公共目录（视频 Movies/MediaGrab、图片 Pictures/MediaGrab）：
      * Android 10+ 走 MediaStore 贡献（scoped storage 合规路径）；
      * 9 及以下直接写公共目录。入库后触发媒体扫描。
      */
@@ -441,7 +441,7 @@ object VideoDownloader {
         val dirType = if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
         val mime = if (isVideo) "video/mp4" else "image/${photoExtension(finalName)}"
         val dir = Environment.getExternalStoragePublicDirectory(dirType)
-        val target = File(dir, "XVideoDownloader/$finalName")
+        val target = File(dir, "MediaGrab/$finalName")
         try {
             if (Build.VERSION.SDK_INT >= 29) {
                 val resolver = context.contentResolver
@@ -449,11 +449,11 @@ object VideoDownloader {
                     if (isVideo) {
                         put(MediaStore.Video.Media.DISPLAY_NAME, finalName)
                         put(MediaStore.Video.Media.MIME_TYPE, mime)
-                        put(MediaStore.Video.Media.RELATIVE_PATH, dirType + "/XVideoDownloader")
+                        put(MediaStore.Video.Media.RELATIVE_PATH, dirType + "/MediaGrab")
                     } else {
                         put(MediaStore.Images.Media.DISPLAY_NAME, finalName)
                         put(MediaStore.Images.Media.MIME_TYPE, mime)
-                        put(MediaStore.Images.Media.RELATIVE_PATH, dirType + "/XVideoDownloader")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, dirType + "/MediaGrab")
                     }
                 }
                 val collection = if (isVideo) {
@@ -475,7 +475,7 @@ object VideoDownloader {
         }
     }
 
-    /** 下载单张静态图片（原图），保存到 公共 Pictures/XVideoDownloader/ 目录 */
+    /** 下载单张静态图片（原图），保存到 公共 Pictures/MediaGrab/ 目录 */
     fun downloadPhoto(
         context: Context, mediaId: String, index: Int, photo: PhotoItem,
         platform: String = "X", title: String = "",
@@ -512,7 +512,7 @@ object VideoDownloader {
                 setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 setDestinationInExternalPublicDir(
                     Environment.DIRECTORY_PICTURES,
-                    "XVideoDownloader/$name"
+                    "MediaGrab/$name"
                 )
                 setAllowedOverMetered(true)
                 setAllowedOverRoaming(false)
@@ -527,7 +527,7 @@ object VideoDownloader {
         else Environment.DIRECTORY_PICTURES
         val f = File(
             Environment.getExternalStoragePublicDirectory(dirType),
-            "XVideoDownloader/${file.name}"
+            "MediaGrab/${file.name}"
         )
         return if (f.exists() && f.length() > 0) f else null
     }
@@ -539,7 +539,7 @@ object VideoDownloader {
         runCatching {
             File(
                 Environment.getExternalStoragePublicDirectory(dirType),
-                "XVideoDownloader/${hf.name}"
+                "MediaGrab/${hf.name}"
             ).delete()
         }.getOrDefault(false)
     }
@@ -573,7 +573,7 @@ object VideoDownloader {
             setMimeType(mime)
             applyPlatformHeaders(platform)
             setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            setDestinationInExternalPublicDir(dirType, "XVideoDownloader/$name")
+            setDestinationInExternalPublicDir(dirType, "MediaGrab/$name")
             setAllowedOverMetered(true)
             setAllowedOverRoaming(false)
         }

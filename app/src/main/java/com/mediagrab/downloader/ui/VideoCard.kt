@@ -543,8 +543,8 @@ private fun MixedGrid(
         val cells = List(1 + result.photos.size) { it }
         cells.chunked(3).forEach { row ->
             Row(
-                Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 row.forEach { i ->
                     Box(
@@ -607,8 +607,8 @@ private fun MultiVideoGrid(
     Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
         groups.chunked(3).forEach { row ->
             Row(
-                Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 row.forEach { (group, variants) ->
                     val best = variants.maxByOrNull { it.bitrate } ?: variants.first()
@@ -824,8 +824,8 @@ private fun PhotoGrid(
     ) {
         result.photos.chunked(3).forEachIndexed { rowIndex, row ->
             Row(
-                Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 row.forEachIndexed { colIndex, photo ->
                     val index = rowIndex * 3 + colIndex

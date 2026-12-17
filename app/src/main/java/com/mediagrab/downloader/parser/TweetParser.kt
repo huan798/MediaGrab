@@ -164,7 +164,7 @@ object TweetParser {
         val apiUrl = "https://api.fxtwitter.com/status/$tweetId"
         val request = Request.Builder()
             .url(apiUrl)
-            .header("User-Agent", "XVideoDownloader/1.0")
+            .header("User-Agent", "MediaGrab/1.0")
             .build()
 
         val body = httpGet(request)
@@ -176,7 +176,7 @@ object TweetParser {
         val apiUrl = "https://api.vxtwitter.com/Twitter/status/$tweetId"
         val request = Request.Builder()
             .url(apiUrl)
-            .header("User-Agent", "XVideoDownloader/1.0")
+            .header("User-Agent", "MediaGrab/1.0")
             .build()
 
         val body = httpGet(request)
