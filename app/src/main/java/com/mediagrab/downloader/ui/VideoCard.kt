@@ -1,7 +1,12 @@
 package com.mediagrab.downloader.ui
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +28,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -30,12 +36,11 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,24 +48,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.media3.common.MediaItem
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.mediagrab.downloader.download.DlStatus
 import com.mediagrab.downloader.download.DownloadUi
 import com.mediagrab.downloader.download.VideoDownloader
+import com.mediagrab.downloader.download.formatBytes
+import com.mediagrab.downloader.download.formatEta
+import com.mediagrab.downloader.download.formatSpeed
 import com.mediagrab.downloader.parser.ParseResult
 import com.mediagrab.downloader.parser.PhotoItem
 import com.mediagrab.downloader.parser.VideoVariant
@@ -89,11 +94,11 @@ fun VideoCard(
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(28.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
     ) {
         Column {
             when {
@@ -189,21 +194,7 @@ fun VideoCard(
                             )
                         }
                         Spacer(Modifier.weight(1f))
-                        Surface(
-                            onClick = onDownloadAllVideos,
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(40.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Filled.Download,
-                                    contentDescription = "下载全部视频",
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
-                        }
+                        DownloadPill("全部下载", "下载全部视频", onDownloadAllVideos)
                     }
                 }
                 result.variants.isNotEmpty() -> {
@@ -211,6 +202,7 @@ fun VideoCard(
                     var selected by remember(result) {
                         mutableStateOf(result.variants.maxByOrNull { it.bitrate }!!)
                     }
+                    val chipSource = remember { MutableInteractionSource() }
                     Row(
                         Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -220,7 +212,10 @@ fun VideoCard(
                             Surface(
                                 onClick = { menuExpanded = true },
                                 shape = RoundedCornerShape(999.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                interactionSource = chipSource,
+                                modifier = Modifier.pressScale(chipSource),
                             ) {
                                 Row(
                                     Modifier.padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
@@ -230,8 +225,7 @@ fun VideoCard(
                                     Text(
                                         qualityLabel(selected, selected == result.variants.maxByOrNull { it.bitrate } && result.variants.size > 1),
                                         style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = FontWeight.Bold,
                                     )
                                     Icon(
                                         Icons.Filled.ArrowDropDown,
@@ -247,23 +241,13 @@ fun VideoCard(
                             )
                         }
                         Spacer(Modifier.weight(1f))
-                        Surface(
+                        DownloadPill(
+                            text = if (mixed) "下载全部" else "下载",
+                            contentDescription = if (mixed) "下载全部（视频+图片）" else "下载",
                             onClick = {
                                 if (mixed) onDownloadEverything(selected) else onDownload(selected)
                             },
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(40.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Filled.Download,
-                                    contentDescription = if (mixed) "下载全部（视频+图片）" else "下载",
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
-                        }
+                        )
                     }
                 }
                 result.photos.isNotEmpty() -> {
@@ -285,21 +269,7 @@ fun VideoCard(
                             )
                         }
                         Spacer(Modifier.weight(1f))
-                        Surface(
-                            onClick = onDownloadAllPhotos,
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(40.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Filled.Download,
-                                    contentDescription = "下载全部图片",
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
-                        }
+                        DownloadPill("下载全部", "下载全部图片", onDownloadAllPhotos)
                     }
                 }
             }
@@ -308,48 +278,159 @@ fun VideoCard(
             download?.let { dl ->
                 when (val st = dl.status) {
                     is DlStatus.Running -> {
-                        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) {
-                            LinearProgressIndicator(
-                                progress = { st.percent / 100f },
-                                modifier = Modifier.fillMaxWidth().height(4.dp),
-                                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                "正在下载 ${dl.quality} · ${st.percent}%",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        val progress by animateFloatAsState(
+                            targetValue = (st.percent / 100f).coerceIn(0f, 1f),
+                            animationSpec = spring(
+                                stiffness = Spring.StiffnessMediumLow,
+                                dampingRatio = 0.85f,
+                            ),
+                            label = "dlProgress",
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
+                                .fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    val speed = formatSpeed(st.speedBps)
+                                    Text(
+                                        if (speed.isNotBlank()) "下载中 · $speed" else "下载中",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        "${st.percent}%",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                // 进度条：主色→第三色渐变 + 流光，宽度 Spring 推进
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(10.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth(progress)
+                                            .height(10.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(
+                                                Brush.horizontalGradient(
+                                                    listOf(
+                                                        MaterialTheme.colorScheme.primary,
+                                                        MaterialTheme.colorScheme.tertiary,
+                                                    )
+                                                )
+                                            )
+                                    ) {
+                                        Box(Modifier.fillMaxSize().background(shimmerBrush()))
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        if (st.totalBytes > 0) {
+                                            "已下载 ${formatBytes(st.downloadedBytes)} / ${formatBytes(st.totalBytes)}"
+                                        } else {
+                                            "已下载 ${formatBytes(st.downloadedBytes)}"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    formatEta(
+                                        (st.totalBytes - st.downloadedBytes).coerceAtLeast(0),
+                                        st.speedBps,
+                                    )?.let {
+                                        Text(
+                                            it,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                     DlStatus.Done -> {
-                        Row(
-                            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        var popped by remember { mutableStateOf(false) }
+                        LaunchedEffect(Unit) { popped = true }
+                        val checkScale by animateFloatAsState(
+                            targetValue = if (popped) 1f else 0.4f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                            label = "donePop",
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier
+                                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
+                                .fillMaxWidth(),
                         ) {
-                            Icon(
-                                Icons.Filled.CheckCircle,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                "已保存 ${dl.quality} · ${dl.location}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(
+                                Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .graphicsLayer {
+                                            scaleX = checkScale
+                                            scaleY = checkScale
+                                        },
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "已保存 ${dl.quality} · ${dl.location}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                     DlStatus.Error -> {
-                        Text(
-                            "下载失败，请重试",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier
+                                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
+                                .fillMaxWidth(),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Filled.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "下载失败，请重试",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -412,57 +493,14 @@ fun VideoCard(
         }
     }
 
-    // 视频浮窗播放器：完整比例播放，退出即释放；播放指定视频（多视频网格按格选择）
-    if (playing != null) {
-        Dialog(
-            onDismissRequest = { playing = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
-        ) {
-            val context = LocalContext.current
-            val player = remember(playing) {
-                val headers = VideoDownloader.requestHeadersForUrl(result.tweetUrl)
-                val httpFactory = DefaultHttpDataSource.Factory()
-                    .setDefaultRequestProperties(headers)
-                    .setAllowCrossProtocolRedirects(true)
-                ExoPlayer.Builder(context)
-                    .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
-                    .build()
-                    .apply {
-                        setMediaItem(MediaItem.fromUri(playing!!.url))
-                        prepare()
-                        playWhenReady = true
-                    }
-            }
-            DisposableEffect(playing) { onDispose { player.release() } }
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-            ) {
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            this.player = player
-                            useController = true
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
-                IconButton(
-                    onClick = { playing = null },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(12.dp)
-                        .padding(top = 28.dp),
-                ) {
-                    Icon(
-                        Icons.Filled.Close,
-                        contentDescription = "关闭",
-                        tint = Color.White,
-                    )
-                }
-            }
-        }
+    // 全屏播放器：现代控制层 + 手势（见 ui/PlayerDialog.kt），退出即释放
+    playing?.let { pv ->
+        PlayerDialog(
+            title = result.title.ifBlank { result.author },
+            url = pv.url,
+            headers = VideoDownloader.requestHeadersForUrl(result.tweetUrl),
+            onDismiss = { playing = null },
+        )
     }
 }
 
@@ -472,7 +510,7 @@ private fun CoverArea(result: ParseResult, onPlay: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
-            .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+            .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
     ) {
         result.posterUrl?.let {
             AsyncImage(
@@ -486,28 +524,40 @@ private fun CoverArea(result: ParseResult, onPlay: () -> Unit) {
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
         )
-        // 曲奇播放键（hero 时刻），外圈 72dp 扩大触控；点击弹浮窗播放
+        // Hero 播放键：CircleShape + pressScale 按压反馈，点击弹全屏播放器
+        val playSource = remember { MutableInteractionSource() }
+        val playPressed by playSource.collectIsPressedAsState()
+        val playScale by animateFloatAsState(
+            targetValue = if (playPressed) 0.9f else 1f,
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+            label = "playScale",
+        )
         Box(
             Modifier
                 .size(72.dp)
                 .align(Alignment.Center)
+                .graphicsLayer {
+                    scaleX = playScale
+                    scaleY = playScale
+                }
                 .clip(CircleShape)
-                .clickable(onClick = onPlay),
+                .clickable(interactionSource = playSource, indication = null, onClick = onPlay),
             contentAlignment = Alignment.Center,
         ) {
-            Box(
-                Modifier
-                    .size(56.dp)
-                    .clip(BlobShape)
-                    .background(MaterialTheme.colorScheme.surface),
-                contentAlignment = Alignment.Center,
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 6.dp,
+                modifier = Modifier.size(56.dp),
             ) {
-                Icon(
-                    Icons.Filled.PlayArrow,
-                    contentDescription = "播放",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(32.dp),
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Filled.PlayArrow,
+                        contentDescription = "播放",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(32.dp),
+                    )
+                }
             }
         }
         if (result.durationMs > 0) {
@@ -778,7 +828,7 @@ private fun SinglePhotoArea(
         Modifier
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
-            .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+            .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
             .clickable { onOpenPreview(0) },
     ) {
         AsyncImage(
@@ -929,6 +979,37 @@ private fun QualityMenu(
                 onClick = { onSelect(v) },
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             )
+        }
+    }
+}
+
+/** 主色胶囊下载按钮：图标 + 文案，按压微缩 + 轻触感反馈 */
+@Composable
+private fun DownloadPill(text: String, contentDescription: String, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val haptic = LocalHapticFeedback.current
+    Surface(
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        },
+        shape = RoundedCornerShape(999.dp),
+        color = MaterialTheme.colorScheme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary,
+        interactionSource = source,
+        modifier = Modifier.pressScale(source),
+    ) {
+        Row(
+            Modifier.padding(start = 14.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                Icons.Filled.Download,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(text, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         }
     }
 }
