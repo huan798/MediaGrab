@@ -128,6 +128,8 @@ import com.mediagrab.downloader.ui.HistoryScreen
 import com.mediagrab.downloader.ui.VideoCard
 import com.mediagrab.downloader.ui.theme.AppTheme
 import com.mediagrab.downloader.ui.theme.ThemeMode
+import com.mediagrab.downloader.util.jumpAutostart
+import com.mediagrab.downloader.util.jumpBattery
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -246,49 +248,6 @@ private fun extractSharedText(intent: Intent?): String =
         intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
     } else ""
 
-/**
- * 跳转省电策略设置页（把本应用设为「无限制」）。
- * 链路均经真机核实：
- * 1. HyperOS：安全中心电量详情页（直接显示省电策略选项，实测可直达）
- * 2. MIUI 12-13：powerkeeper HiddenAppsConfigActivity（社区通用做法）
- * 3. 兜底：应用信息页（内含 省电策略 / 自启动 入口）
- * 每一步先用 getActivityInfo 探测存在性，避免落在错误的页面。
- */
-private fun openBatterySaverSettings(context: Context) {
-    val label = runCatching {
-        context.packageManager.getApplicationLabel(context.applicationInfo).toString()
-    }.getOrNull() ?: context.packageName
-
-    val candidates = listOf(
-        android.content.ComponentName(
-            "com.miui.securitycenter",
-            "com.miui.powercenter.legacypowerrank.PowerDetailActivity",
-        ),
-        android.content.ComponentName(
-            "com.miui.powerkeeper",
-            "com.miui.powerkeeper.ui.HiddenAppsConfigActivity",
-        ),
-    )
-    for (cn in candidates) {
-        val exists = runCatching { context.packageManager.getActivityInfo(cn, 0) }.isSuccess
-        if (!exists) continue
-        val intent = Intent().setComponent(cn)
-            .putExtra("package_name", context.packageName)
-            .putExtra("package_label", label)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (runCatching { context.startActivity(intent) }.isSuccess) return
-    }
-    // 兜底：应用信息页（HyperOS/MIUI 的应用信息里有「省电策略」入口）
-    runCatching {
-        context.startActivity(
-            Intent(
-                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                android.net.Uri.parse("package:${context.packageName}"),
-            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
-    }
-}
-
 /** 跳转本应用「识别到链接」通知通道设置页：MIUI 需手动开启「悬浮通知」才有横幅弹出 */
 private fun openHitChannelSettings(context: Context) {
     runCatching {
@@ -366,14 +325,15 @@ private fun SettingsSheet(
             }
             Spacer(Modifier.height(12.dp))
 
-            // ② 后台保活（MIUI 省电策略）：进程被杀后无障碍服务会失效
+            // ② 后台保活（省电策略 + 自启动）：进程被杀后无障碍服务会失效
             SettingRow(
-                title = "后台保活（省电策略）",
-                desc = "MIUI 默认「智能限制后台运行」会杀进程，导致无障碍服务失效（悬浮条不再弹出）。请设为「无限制」，并打开「自启动」。",
+                title = "后台保活（省电策略 + 自启动）",
+                desc = "国产 ROM（小米/华为/OPPO/vivo 等）默认限制后台运行会杀进程，导致无障碍服务失效（悬浮条不再弹出）。请在省电策略里设为「无限制」，并打开「自启动」。",
                 status = "建议设置",
                 enabled = true,
             )
-            ActionButton("去设置省电策略") { openBatterySaverSettings(context) }
+            ActionButton("去设置省电策略") { jumpBattery(context) }
+            ActionButton("去开启自启动") { jumpAutostart(context) }
             Spacer(Modifier.height(12.dp))
 
             // ③ 横幅弹出通知：MIUI 的「悬浮通知」默认关闭，需手动开启
