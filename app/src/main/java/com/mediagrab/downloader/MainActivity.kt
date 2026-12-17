@@ -125,7 +125,11 @@ import com.mediagrab.downloader.service.CopyDetectService
 import com.mediagrab.downloader.service.QuickNotify
 import com.mediagrab.downloader.ui.BlobShape
 import com.mediagrab.downloader.ui.HistoryScreen
+import com.mediagrab.downloader.ui.StarPromptDialog
+import com.mediagrab.downloader.ui.StarPromptStore
+import com.mediagrab.downloader.ui.StarSettingsEntry
 import com.mediagrab.downloader.ui.VideoCard
+import com.mediagrab.downloader.ui.openGitHubRepo
 import com.mediagrab.downloader.ui.theme.AppTheme
 import com.mediagrab.downloader.ui.theme.ThemeMode
 import com.mediagrab.downloader.util.jumpAutostart
@@ -353,6 +357,9 @@ private fun SettingsSheet(
                 status = "无需授权",
                 enabled = true,
             )
+            Spacer(Modifier.height(16.dp))
+            // ④ GitHub Star 手动入口
+            StarSettingsEntry(onOpenRepo = { openGitHubRepo(context) })
         }
     }
 }
@@ -435,6 +442,7 @@ fun MainScreen(
     var parsing by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showStarPrompt by remember { mutableStateOf(false) }
     var parsedHistory by remember { mutableStateOf(setOf<String>()) }
     var historyLoaded by remember { mutableStateOf(false) }
 
@@ -675,21 +683,39 @@ fun MainScreen(
         )
     }
 
+    // GitHub Star 弹窗（下载成功第 3 次首弹，之后按次数/时间节流）
+    if (showStarPrompt) {
+        StarPromptDialog(
+            onDismiss = { showStarPrompt = false },
+            onOpenRepo = {
+                openGitHubRepo(context)
+                showStarPrompt = false
+            },
+            onNeverShowAgain = {
+                StarPromptStore.dismissForever(context)
+                showStarPrompt = false
+            },
+        )
+    }
+
     // 下载进度轮询
     LaunchedEffect(Unit) {
         while (isActive) {
             delay(600)
             var changed = false
+            var justDone = false
             val updated = cards.map { c ->
                 if (c is CardState.Success && c.download?.status is DlStatus.Running) {
                     val st = VideoDownloader.queryStatus(context, c.download!!.ids)
                     if (st != c.download.status) {
                         changed = true
+                        if (st is DlStatus.Done) justDone = true
                         c.copy(download = c.download.copy(status = st))
                     } else c
                 } else c
             }
             if (changed) cards = updated
+            if (justDone && StarPromptStore.onDownloadSucceeded(context)) showStarPrompt = true
         }
     }
 
