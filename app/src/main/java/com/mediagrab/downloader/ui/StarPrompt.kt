@@ -4,21 +4,27 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -192,8 +198,8 @@ fun StarPromptDialog(
 }
 
 /**
- * 设置面板里的手动入口行：标题 + 说明 + 右侧「去 GitHub」按钮。
- * 排版/字重对齐既有 SettingsSheet 的 SettingRow 风格（titleSmall Medium + bodySmall onSurfaceVariant + FilledTonalButton）。
+ * 设置面板里的手动入口行：36dp tonal 图标容器（GitHub 章）+ 标题 + 说明 + 右侧「去 GitHub」按钮。
+ * 排版/字重对齐 SettingsSheet 卡片行风格（titleSmall Medium + bodySmall onSurfaceVariant + FilledTonalButton）。
  */
 @Composable
 fun StarSettingsEntry(onOpenRepo: () -> Unit) {
@@ -201,6 +207,21 @@ fun StarSettingsEntry(onOpenRepo: () -> Unit) {
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Box(
+            Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                GithubMark,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 "给 MediaGrab 点个 Star",

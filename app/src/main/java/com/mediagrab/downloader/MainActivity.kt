@@ -15,6 +15,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -34,7 +35,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -42,27 +42,29 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -87,6 +89,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
@@ -95,6 +98,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -126,12 +130,14 @@ import com.mediagrab.downloader.parser.ZuiyouParser
 import com.mediagrab.downloader.service.CopyDetectService
 import com.mediagrab.downloader.service.QuickNotify
 import com.mediagrab.downloader.ui.BlobShape
+import com.mediagrab.downloader.ui.GithubMark
 import com.mediagrab.downloader.ui.HistoryScreen
 import com.mediagrab.downloader.ui.StarPromptDialog
 import com.mediagrab.downloader.ui.StarPromptStore
 import com.mediagrab.downloader.ui.StarSettingsEntry
 import com.mediagrab.downloader.ui.VideoCard
 import com.mediagrab.downloader.ui.openGitHubRepo
+import com.mediagrab.downloader.ui.pressScale
 import com.mediagrab.downloader.ui.theme.AppTheme
 import com.mediagrab.downloader.ui.theme.ThemeMode
 import com.mediagrab.downloader.util.jumpAutostart
@@ -300,6 +306,11 @@ private fun SettingsSheet(
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
+        val versionName = remember {
+            runCatching {
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName
+            }.getOrNull().orEmpty().ifBlank { "1.6.0" }
+        }
         Column(
             Modifier
                 .fillMaxWidth()
@@ -308,68 +319,137 @@ private fun SettingsSheet(
                 .padding(bottom = 28.dp),
         ) {
             Text(
-                "快捷下载入口",
+                "设置",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                "从抖音/X 复制链接后，更快地跳回本应用解析下载",
+                "快捷下载入口与关于",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(20.dp))
 
-            // ① 复制链接自动提醒（无障碍）
-            SettingRow(
-                title = "复制链接自动提醒",
-                desc = "在抖音/X 里复制链接后弹出悬浮提醒并弹出通知，点一下自动解析。仅监听复制提示，不读取其他内容。注意：重装应用后需重新开启。",
-                status = if (accessibilityOn) "已开启" else "未开启",
-                enabled = accessibilityOn,
-            )
-            ActionButton("去开启无障碍服务") {
-                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            SectionLabel("快捷下载")
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                ) {
+                    // ① 复制链接自动提醒（无障碍）
+                    SettingRow(
+                        icon = Icons.Filled.AccessibilityNew,
+                        title = "复制链接自动提醒",
+                        desc = "在抖音/X 里复制链接后弹出悬浮提醒并弹出通知，点一下自动解析。仅监听复制提示，不读取其他内容。注意：重装应用后需重新开启。",
+                        status = if (accessibilityOn) "已开启" else "未开启",
+                        enabled = accessibilityOn,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    ActionButton("去开启无障碍服务", primary = true) {
+                        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    }
+
+                    HorizontalDivider(
+                        Modifier.padding(vertical = 14.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+
+                    // ② 后台保活（省电策略 + 自启动）：进程被杀后无障碍服务会失效
+                    SettingRow(
+                        icon = Icons.Filled.BatteryStd,
+                        title = "后台保活（省电策略 + 自启动）",
+                        desc = "国产 ROM（小米/华为/OPPO/vivo 等）默认限制后台运行会杀进程，导致无障碍服务失效（悬浮条不再弹出）。请在省电策略里设为「无限制」，并打开「自启动」。",
+                        status = "建议设置",
+                        enabled = true,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ActionButton("去设置省电策略") { jumpBattery(context) }
+                        ActionButton("去开启自启动") { jumpAutostart(context) }
+                    }
+
+                    HorizontalDivider(
+                        Modifier.padding(vertical = 14.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+
+                    // ③ 横幅弹出通知：MIUI 的「悬浮通知」默认关闭，需手动开启
+                    SettingRow(
+                        icon = Icons.Filled.Notifications,
+                        title = "横幅弹出通知",
+                        desc = "识别到链接时从顶部弹横幅提醒。MIUI 默认关闭横幅弹出，需在通知分类里开启「悬浮通知」。",
+                        status = "需手动开启",
+                        enabled = true,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    ActionButton("去开启横幅通知") { openHitChannelSettings(context) }
+
+                    HorizontalDivider(
+                        Modifier.padding(vertical = 14.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+
+                    // ④ 快捷设置磁贴（说明性条目）
+                    SettingRow(
+                        icon = Icons.Filled.GridView,
+                        title = "快捷设置磁贴",
+                        desc = "下拉快捷设置面板 → 编辑 → 添加「视频下载」磁贴，点击即解析剪贴板链接。",
+                        status = "无需授权",
+                        enabled = true,
+                    )
+                }
             }
-            Spacer(Modifier.height(12.dp))
 
-            // ② 后台保活（省电策略 + 自启动）：进程被杀后无障碍服务会失效
-            SettingRow(
-                title = "后台保活（省电策略 + 自启动）",
-                desc = "国产 ROM（小米/华为/OPPO/vivo 等）默认限制后台运行会杀进程，导致无障碍服务失效（悬浮条不再弹出）。请在省电策略里设为「无限制」，并打开「自启动」。",
-                status = "建议设置",
-                enabled = true,
-            )
-            ActionButton("去设置省电策略") { jumpBattery(context) }
-            ActionButton("去开启自启动") { jumpAutostart(context) }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(20.dp))
+            SectionLabel("关于与支持")
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                ) {
+                    // GitHub Star 手动入口
+                    StarSettingsEntry(onOpenRepo = { openGitHubRepo(context) })
+                }
+            }
 
-            // ③ 横幅弹出通知：MIUI 的「悬浮通知」默认关闭，需手动开启
-            SettingRow(
-                title = "横幅弹出通知",
-                desc = "识别到链接时从顶部弹横幅提醒。MIUI 默认关闭横幅弹出，需在通知分类里开启「悬浮通知」。",
-                status = "需手动开启",
-                enabled = true,
+            Spacer(Modifier.height(20.dp))
+            Text(
+                "MediaGrab v$versionName · 开源在 GitHub",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
             )
-            ActionButton("去开启横幅通知") { openHitChannelSettings(context) }
-            Spacer(Modifier.height(12.dp))
-
-            // ③ 快捷设置磁贴（说明性条目）
-            SettingRow(
-                title = "快捷设置磁贴",
-                desc = "下拉快捷设置面板 → 编辑 → 添加「视频下载」磁贴，点击即解析剪贴板链接。",
-                status = "无需授权",
-                enabled = true,
-            )
-            Spacer(Modifier.height(16.dp))
-            // ④ GitHub Star 手动入口
-            StarSettingsEntry(onOpenRepo = { openGitHubRepo(context) })
         }
     }
 }
 
-/** 设置面板里的一行：标题 + 说明 + 右侧状态 pill */
+/** 设置面板分组标签：小号全大写感 + 加宽字距 */
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelLarge,
+        letterSpacing = 1.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+/** 设置面板里的一行：36dp tonal 图标容器 + 标题/说明 + 右侧状态 pill */
 @Composable
 private fun SettingRow(
+    icon: ImageVector,
     title: String,
     desc: String,
     status: String,
@@ -377,8 +457,23 @@ private fun SettingRow(
 ) {
     Row(
         Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = Alignment.Top,
     ) {
+        Box(
+            Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 title,
@@ -408,11 +503,35 @@ private fun SettingRow(
     }
 }
 
-/** 设置面板里的引导按钮 */
+/** 设置面板里的引导按钮：pill 圆角；[primary] 为 true 时用品牌主色填充强调 */
 @Composable
-private fun ActionButton(text: String, onClick: () -> Unit) {
-    Spacer(Modifier.height(8.dp))
-    FilledTonalButton(onClick = onClick) { Text(text) }
+private fun ActionButton(
+    text: String,
+    primary: Boolean = false,
+    onClick: () -> Unit,
+) {
+    if (primary) {
+        Button(onClick = onClick, shape = CircleShape) { Text(text) }
+    } else {
+        FilledTonalButton(onClick = onClick, shape = CircleShape) { Text(text) }
+    }
+}
+
+/** 顶栏图标按钮：带按压微缩反馈 */
+@Composable
+private fun TopBarAction(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    IconButton(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        modifier = Modifier.pressScale(interactionSource),
+    ) {
+        Icon(icon, contentDescription = contentDescription)
+    }
 }
 
 /** 单条解析卡片的状态 */
@@ -738,25 +857,22 @@ fun MainScreen(
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.weight(1f))
-                // 设置：快捷下载入口（复制提醒无障碍/后台保活/横幅通知/磁贴）
-                IconButton(onClick = { showSettings = true }) {
-                    Icon(Icons.Filled.Settings, contentDescription = "设置")
-                }
-                // 下载历史：查看之前发起的下载任务
-                IconButton(onClick = { showHistory = true }) {
-                    Icon(Icons.Filled.History, contentDescription = "下载历史")
-                }
+                // 顶栏图标顺序（左→右）：GitHub、主题切换、历史、设置
+                // GitHub 仓库：开源地址与 Star 入口
+                TopBarAction(GithubMark, "GitHub") { openGitHubRepo(context) }
                 // 主题循环切换：跟随系统 → 浅色 → 深色
-                IconButton(onClick = { onThemeModeChange(themeMode.next()) }) {
-                    Icon(
-                        when (themeMode) {
-                            ThemeMode.SYSTEM -> Icons.Filled.BrightnessAuto
-                            ThemeMode.LIGHT -> Icons.Filled.LightMode
-                            ThemeMode.DARK -> Icons.Filled.DarkMode
-                        },
-                        contentDescription = "切换主题",
-                    )
-                }
+                TopBarAction(
+                    icon = when (themeMode) {
+                        ThemeMode.SYSTEM -> Icons.Filled.BrightnessAuto
+                        ThemeMode.LIGHT -> Icons.Filled.LightMode
+                        ThemeMode.DARK -> Icons.Filled.DarkMode
+                    },
+                    contentDescription = "切换主题",
+                ) { onThemeModeChange(themeMode.next()) }
+                // 下载历史：查看之前发起的下载任务
+                TopBarAction(Icons.Filled.History, "下载历史") { showHistory = true }
+                // 设置：快捷下载入口（复制提醒无障碍/后台保活/横幅通知/磁贴）
+                TopBarAction(Icons.Filled.Settings, "设置") { showSettings = true }
             }
         },
         bottomBar = {},
@@ -768,52 +884,6 @@ fun MainScreen(
                 .imePadding()
                 .padding(horizontal = 16.dp),
         ) {
-            // 已添加的链接 chips
-            if (links.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.padding(bottom = 8.dp),
-                ) {
-                    links.forEach { url ->
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        ) {
-                            Row(
-                                Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    Icons.Filled.Link,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    urlLabel(url),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 200.dp),
-                                )
-                                IconButton(
-                                    onClick = { links = links - url },
-                                    modifier = Modifier.size(30.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Filled.Close,
-                                        contentDescription = "移除",
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             // 内容区：空状态或解析卡片列表（占据剩余空间，输入/解析按钮固定在底部）
             if (links.isEmpty() && cards.isEmpty()) {
                 EmptyState(Modifier.weight(1f))
