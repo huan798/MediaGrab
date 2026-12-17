@@ -41,7 +41,17 @@ data class DownloadUi(
 }
 
 sealed interface DlStatus {
-    data class Running(val percent: Int) : DlStatus
+    /**
+     * 进行中：percent 0-100；downloadedBytes/totalBytes 为已下载/总字节（total 未知时为 0）；
+     * speedBps 为按相邻两次采样估算的瞬时速度（字节/秒，首采样或无法估算时为 0）。
+     * 后三个参数带默认值，既有调用点无需改动。
+     */
+    data class Running(
+        val percent: Int,
+        val downloadedBytes: Long = 0L,
+        val totalBytes: Long = 0L,
+        val speedBps: Long = 0L,
+    ) : DlStatus
     data object Done : DlStatus
     data object Error : DlStatus
 }
@@ -67,6 +77,16 @@ object VideoDownloader {
      */
     private val dashJobs = ConcurrentHashMap<Long, DlStatus>()
     private val nextSyntheticId = AtomicLong(-1)
+
+    /**
+     * 速度采样缓存：key = 聚合查询的 ids 拼串，value = (上次累计已下载字节, 上次采样时间戳 ms)。
+     * ConcurrentHashMap 自身线程安全；聚合任务完成/失败时移除对应 key，避免陈旧样本影响下次下载。
+     */
+    private val speedSamples = ConcurrentHashMap<String, Pair<Long, Long>>()
+
+    /** 相邻两次采样间隔超过该值视为断档（如息屏），本次采样只用于重置、不计算速度 */
+    private const val SPEED_MAX_GAP_MS = 5_000L
+
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -597,7 +617,12 @@ object VideoDownloader {
                         val total =
                             c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
                         val pct = if (total > 0) ((downloaded * 100) / total).toInt() else 0
-                        DlStatus.Running(pct.coerceIn(0, 100))
+                        DlStatus.Running(
+                            percent = pct.coerceIn(0, 100),
+                            // total 可能为 -1（未知）等负值，统一按 0 容错；percent 仍用原始值计算保持语义不变
+                            downloadedBytes = downloaded.coerceAtLeast(0L),
+                            totalBytes = total.coerceAtLeast(0L),
+                        )
                     }
                 }
             }
@@ -605,12 +630,17 @@ object VideoDownloader {
         return DlStatus.Error
     }
 
-    /** 聚合查询多个任务：任一失败→失败；全部完成→完成；否则显示平均进度 */
+    /**
+     * 聚合查询多个任务：任一失败→失败；全部完成→完成；否则显示平均进度（percent 语义与历史版本完全一致）。
+     * 同时汇总各进行中任务的已下载/总字节，并按相邻两次采样的字节增量估算瞬时速度。
+     */
     fun queryStatus(context: Context, ids: List<Long>): DlStatus {
         if (ids.isEmpty()) return DlStatus.Error
         var anyError = false
         var allDone = true
         var percentSum = 0
+        var downloadedSum = 0L
+        var totalSum = 0L
         for (id in ids) {
             when (val s = queryStatus(context, id)) {
                 DlStatus.Error -> anyError = true
@@ -618,13 +648,42 @@ object VideoDownloader {
                 is DlStatus.Running -> {
                     allDone = false
                     percentSum += s.percent
+                    downloadedSum += s.downloadedBytes
+                    totalSum += s.totalBytes
                 }
             }
         }
+        val key = ids.joinToString(",")
         return when {
-            anyError -> DlStatus.Error
-            allDone -> DlStatus.Done
-            else -> DlStatus.Running(percentSum / ids.size)
+            anyError -> {
+                speedSamples.remove(key)
+                DlStatus.Error
+            }
+            allDone -> {
+                speedSamples.remove(key)
+                DlStatus.Done
+            }
+            else -> DlStatus.Running(
+                percent = percentSum / ids.size,
+                downloadedBytes = downloadedSum,
+                totalBytes = totalSum,
+                speedBps = sampleSpeedBps(key, downloadedSum),
+            )
         }
+    }
+
+    /**
+     * 瞬时速度（字节/秒）：与上次采样做差，Δbytes * 1000 / Δt(ms)。
+     * - 首次采样、Δt<=0（时钟回拨或同毫秒内重复查询）、Δbytes<=0 → 0
+     * - Δt > SPEED_MAX_GAP_MS（息屏等断档）→ 丢弃旧样本，以本次采样重置，本轮速度 0
+     * 每次调用都写入本次采样；put 返回旧值，ConcurrentHashMap 保证并发安全。
+     */
+    private fun sampleSpeedBps(key: String, downloadedBytes: Long): Long {
+        val now = System.currentTimeMillis()
+        val prev = speedSamples.put(key, downloadedBytes to now) ?: return 0L
+        val dt = now - prev.second
+        if (dt <= 0L || dt > SPEED_MAX_GAP_MS) return 0L
+        val delta = downloadedBytes - prev.first
+        return if (delta > 0L) delta * 1000L / dt else 0L
     }
 }
