@@ -1,8 +1,13 @@
 package com.mediagrab.downloader.ui
 
+import android.net.Uri
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -62,6 +67,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.mediagrab.downloader.download.DlStatus
 import com.mediagrab.downloader.download.DownloadUi
+import com.mediagrab.downloader.download.HistoryEntry
 import com.mediagrab.downloader.download.VideoDownloader
 import com.mediagrab.downloader.download.formatBytes
 import com.mediagrab.downloader.download.formatEta
@@ -82,24 +88,85 @@ fun VideoCard(
     download: DownloadUi?,
     onDownload: (VideoVariant) -> Unit,
     modifier: Modifier = Modifier,
+    platformLabel: String = "",
     onDownloadPhoto: (PhotoItem, Int) -> Unit = { _, _ -> },
     onDownloadAllPhotos: () -> Unit = {},
     onDownloadEverything: (VideoVariant) -> Unit = {},
     onDownloadAllVideos: () -> Unit = {},
+    onRemoveCard: () -> Unit = {},
+    onDismissBigCard: () -> Unit = {},
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf<VideoVariant?>(null) }
+    var playingLocalUri by remember { mutableStateOf<String?>(null) }
+    var viewingHistoryEntry by remember { mutableStateOf<HistoryEntry?>(null) }
     var photoPreviewIndex by remember { mutableStateOf(-1) }
     val multiVideo = result.variants.groupBy { it.group }.size > 1
+    val isDone = download?.status is DlStatus.Done
 
-    Card(
+    AnimatedContent(
+        targetState = isDone,
+        transitionSpec = { fadeIn() togetherWith fadeOut() },
+        label = "cardDoneTransition",
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-    ) {
+    ) { doneState ->
+        if (doneState && download != null) {
+            DownloadedStripCard(
+                result = result,
+                download = download,
+                platformLabel = platformLabel,
+                onOpen = {
+                    val localFiles = download.files.mapNotNull { hf ->
+                        VideoDownloader.localFile(hf)?.let { hf to it }
+                    }
+                    when {
+                        // 单视频优先直接用现代全屏 PlayerDialog 播放本地已合成文件
+                        result.variants.isNotEmpty() && !multiVideo && result.photos.isEmpty() -> {
+                            val localMp4 = localFiles.firstOrNull { (_, f) ->
+                                f.name.endsWith(".mp4", ignoreCase = true)
+                            }?.second
+                            if (localMp4 != null) {
+                                playingLocalUri = Uri.fromFile(localMp4).toString()
+                            } else {
+                                playing = bestVariant(result)
+                            }
+                        }
+                        // 已落盘的多图/多视频/图文混合：打开全屏横滑浏览器
+                        localFiles.isNotEmpty() -> {
+                            viewingHistoryEntry = HistoryEntry(
+                                ids = download.ids,
+                                title = result.title.ifBlank { result.author },
+                                quality = download.quality,
+                                time = download.historyTime,
+                                location = download.location,
+                                kind = when {
+                                    result.variants.isNotEmpty() && result.photos.isNotEmpty() -> "mixed"
+                                    result.variants.isNotEmpty() -> "video"
+                                    else -> "photo"
+                                },
+                                files = download.files,
+                            )
+                        }
+                        // 本地文件已被外部移走：兜底在线全屏预览
+                        result.variants.isNotEmpty() -> playing = bestVariant(result)
+                        result.photos.isNotEmpty() -> photoPreviewIndex = 0
+                    }
+                },
+                onDelete = onRemoveCard,
+            )
+        } else {
+            SwipeToDismissRightBox(
+                enabled = download?.status !is DlStatus.Running,
+                onDismissed = onDismissBigCard,
+            ) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(28.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                ) {
         Column {
             when {
                 // 多视频（图集夹带动图等）：方形网格，每个视频一格
@@ -332,7 +399,7 @@ fun VideoCard(
                                                 )
                                             )
                                     ) {
-                                        Box(Modifier.fillMaxSize().background(shimmerBrush()))
+                                        Box(Modifier.fillMaxSize().background(progressShineBrush()))
                                     }
                                 }
                                 Spacer(Modifier.height(8.dp))
@@ -361,50 +428,7 @@ fun VideoCard(
                             }
                         }
                     }
-                    DlStatus.Done -> {
-                        var popped by remember { mutableStateOf(false) }
-                        LaunchedEffect(Unit) { popped = true }
-                        val checkScale by animateFloatAsState(
-                            targetValue = if (popped) 1f else 0.4f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMediumLow,
-                            ),
-                            label = "donePop",
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            modifier = Modifier
-                                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
-                                .fillMaxWidth(),
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    Icons.Filled.CheckCircle,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .graphicsLayer {
-                                            scaleX = checkScale
-                                            scaleY = checkScale
-                                        },
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    "已保存 ${dl.quality} · ${dl.location}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
+                    DlStatus.Done -> Unit
                     DlStatus.Error -> {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
@@ -432,6 +456,9 @@ fun VideoCard(
                             }
                         }
                     }
+                }
+            }
+        }
                 }
             }
         }
@@ -493,14 +520,205 @@ fun VideoCard(
         }
     }
 
-    // 全屏播放器：现代控制层 + 手势（见 ui/PlayerDialog.kt），退出即释放
+    // 全屏播放器（在线流，含 DASH 音视频合流）：现代控制层 + 手势
     playing?.let { pv ->
         PlayerDialog(
             title = result.title.ifBlank { result.author },
             url = pv.url,
             headers = VideoDownloader.requestHeadersForUrl(result.tweetUrl),
+            audioUrl = pv.audioUrl,
             onDismiss = { playing = null },
         )
+    }
+
+    // 全屏播放器（本地已下载好的 MP4 文件，秒开免流量）
+    playingLocalUri?.let { localUri ->
+        PlayerDialog(
+            title = result.title.ifBlank { result.author },
+            url = localUri,
+            onDismiss = { playingLocalUri = null },
+        )
+    }
+
+    // 全屏多文件/图片查看器（从已下载紧凑条幅点击进入）
+    viewingHistoryEntry?.let { entry ->
+        MediaViewerDialog(
+            entry = entry,
+            onDismiss = { viewingHistoryEntry = null },
+        )
+    }
+}
+
+/**
+ * 已下载完成紧凑预览条幅（对齐方案 1 · 原生 M3 Expressive）：
+ * - 前方方形圆角预览卡片（点击全屏观看）；
+ * - 中间标题 + 平台/画质/大小元信息 + 翠绿色「已保存」弹跳勾选行 + 右侧「打开」小胶囊；
+ * - 往右滑动拉出左侧红色垃圾桶按钮，点击删除。
+ */
+@Composable
+private fun DownloadedStripCard(
+    result: ParseResult,
+    download: DownloadUi,
+    platformLabel: String,
+    onOpen: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var popped by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { popped = true }
+    val checkScale by animateFloatAsState(
+        targetValue = if (popped) 1f else 0.4f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "stripDonePop",
+    )
+
+    val savedBytes = remember(download.files) {
+        download.files.sumOf { VideoDownloader.localFile(it)?.length() ?: 0L }
+    }
+    val sizeLabel = if (savedBytes > 0L) formatBytes(savedBytes) else ""
+    val previewUrl = result.posterUrl
+        ?: result.thumbnailUrl
+        ?: result.videoCovers.firstOrNull { it.isNotBlank() }
+        ?: result.photos.firstOrNull()?.url
+    val hasVideo = result.variants.isNotEmpty()
+    val savedGreen = Color(0xFF1A936F)
+
+    SwipeRevealDeleteBox(
+        onDelete = onDelete,
+        actionShape = RoundedCornerShape(22.dp),
+    ) {
+        Card(
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpen)
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // 前方方形预览卡片（68dp x 68dp，圆角 14dp）
+                Box(
+                    modifier = Modifier
+                        .size(68.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (!previewUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = previewUrl,
+                            contentDescription = "点击全屏观看",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                    }
+                    if (hasVideo) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.92f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = "全屏播放",
+                                tint = Color(0xFF4C5BD4),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    } else if (result.photos.size > 1) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.Black.copy(alpha = 0.58f),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(4.dp),
+                        ) {
+                            Text(
+                                "${result.photos.size}P",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.width(12.dp))
+
+                // 右侧信息列
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = result.title.ifBlank { result.author }.ifBlank { "已下载媒体" },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = buildList {
+                            if (platformLabel.isNotBlank()) add(platformLabel)
+                            if (download.quality.isNotBlank()) add(download.quality)
+                            if (sizeLabel.isNotBlank()) add(sizeLabel)
+                        }.joinToString(" · "),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = savedGreen,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .graphicsLayer {
+                                    scaleX = checkScale
+                                    scaleY = checkScale
+                                },
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = if (sizeLabel.isNotBlank()) "已保存 · $sizeLabel" else "已保存",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = savedGreen,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Surface(
+                            onClick = onOpen,
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ) {
+                            Text(
+                                text = "打开",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -546,7 +764,7 @@ private fun CoverArea(result: ParseResult, onPlay: () -> Unit) {
         ) {
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
+                color = Color.White.copy(alpha = 0.92f),
                 shadowElevation = 6.dp,
                 modifier = Modifier.size(56.dp),
             ) {
@@ -554,7 +772,7 @@ private fun CoverArea(result: ParseResult, onPlay: () -> Unit) {
                     Icon(
                         Icons.Filled.PlayArrow,
                         contentDescription = "播放",
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = Color(0xFF4C5BD4),
                         modifier = Modifier.size(32.dp),
                     )
                 }
@@ -944,7 +1162,7 @@ private fun QualityMenu(
         )
         val best = result.variants.maxByOrNull { it.bitrate }
         result.variants.forEach { v ->
-            val showMbps = v.bitrate >= 100_000
+            val showMbps = v.realBitrateBps >= 100_000
             DropdownMenuItem(
                 text = {
                     Row(
@@ -958,8 +1176,9 @@ private fun QualityMenu(
                             modifier = Modifier.weight(1f),
                         )
                         if (showMbps) {
+                            Spacer(Modifier.width(16.dp))
                             Text(
-                                "%.1f Mbps".format(v.bitrate / 1_000_000.0),
+                                "%.1f Mbps".format(v.realBitrateBps / 1_000_000.0),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1015,7 +1234,7 @@ private fun DownloadPill(text: String, contentDescription: String, onClick: () -
 }
 
 private fun qualityLabel(v: VideoVariant, isBest: Boolean): String =
-    v.quality + if (isBest) " 高清" else ""
+    if (isBest && !v.quality.contains("高清")) "${v.quality} 高清" else v.quality
 
 private fun bestVariant(r: ParseResult): VideoVariant =
     r.variants.maxByOrNull { it.bitrate } ?: r.variants.first()

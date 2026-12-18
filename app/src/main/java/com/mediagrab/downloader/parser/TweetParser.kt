@@ -19,8 +19,9 @@ data class VideoVariant(
     val bitrate: Int,      // 排序用
     val url: String,       // mp4 直链；DASH 时为纯视频流地址
     val group: Int = 0,    // 所属视频序号（图集多视频时 0,1,2...；单视频恒为 0）
-    val audioUrl: String? = null, // DASH 音频流地址；非空表示需要 ffmpeg 合成后再入库
+    val audioUrl: String? = null, // DASH 音频流地址；非空表示需要合成后再入库
     val isHls: Boolean = false,   // HLS(m3u8) 地址：预览走 ExoPlayer HLS，下载走 downloadHls
+    val realBitrateBps: Int = 0,  // 真实码率（bps），未知或仅排序权重时为 0
 )
 
 /** 一张静态图片（已升级为原图直链） */
@@ -259,10 +260,12 @@ object TweetParser {
                         val contentType = v.optString("content_type")
                         val url = v.optString("url")
                         if (contentType != "video/mp4" || url.isBlank()) return@mapNotNull null
+                        val br = v.optInt("bitrate", 0)
                         VideoVariant(
                             quality = "$prefix${parseQuality(url)}",
-                            bitrate = v.optInt("bitrate", 0),
-                            url = url
+                            bitrate = br,
+                            url = url,
+                            realBitrateBps = br,
                         )
                     }
                 }
@@ -359,10 +362,12 @@ object TweetParser {
             if (url.isBlank()) return@mapNotNull null
             val height = v.optInt("height", 0)
             val label = if (height > 0) "${height}p" else "原始画质"
+            val realBr = v.optInt("bitrate", 0)
             VideoVariant(
                 quality = if (multi) "视频${i + 1} · $label" else label,
-                bitrate = v.optInt("bitrate", height), // 无码率时用高度近似排序
-                url = url
+                bitrate = if (realBr > 0) realBr else height, // 无码率时用高度近似排序
+                url = url,
+                realBitrateBps = realBr,
             )
         }.sortedByDescending { it.bitrate }
             .distinctBy { it.url }

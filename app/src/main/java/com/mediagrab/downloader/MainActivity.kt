@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -15,6 +16,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
@@ -27,10 +29,13 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -39,25 +44,30 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessibilityNew
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -88,6 +98,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -129,17 +141,22 @@ import com.mediagrab.downloader.parser.XhsParser
 import com.mediagrab.downloader.parser.ZuiyouParser
 import com.mediagrab.downloader.service.CopyDetectService
 import com.mediagrab.downloader.service.QuickNotify
-import com.mediagrab.downloader.ui.BlobShape
+import com.mediagrab.downloader.ui.AnimatedAppLogoHero
+import com.mediagrab.downloader.ui.DeleteChoiceDialog
 import com.mediagrab.downloader.ui.GithubMark
 import com.mediagrab.downloader.ui.HistoryScreen
 import com.mediagrab.downloader.ui.StarPromptDialog
 import com.mediagrab.downloader.ui.StarPromptStore
-import com.mediagrab.downloader.ui.StarSettingsEntry
+import com.mediagrab.downloader.ui.SwipeToDismissRightBox
+import com.mediagrab.downloader.ui.UpdateDialog
 import com.mediagrab.downloader.ui.VideoCard
 import com.mediagrab.downloader.ui.openGitHubRepo
 import com.mediagrab.downloader.ui.pressScale
 import com.mediagrab.downloader.ui.theme.AppTheme
 import com.mediagrab.downloader.ui.theme.ThemeMode
+import com.mediagrab.downloader.update.AppUpdater
+import com.mediagrab.downloader.update.ReleaseInfo
+import com.mediagrab.downloader.update.UpdateCheckResult
 import com.mediagrab.downloader.util.jumpAutostart
 import com.mediagrab.downloader.util.jumpBattery
 import kotlinx.coroutines.delay
@@ -289,6 +306,11 @@ private fun openHitChannelSettings(context: Context) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsSheet(
+    latestUpdate: ReleaseInfo?,
+    checkingUpdate: Boolean,
+    upToDateChecked: Boolean,
+    onCheckUpdate: () -> Unit,
+    onOpenUpdateDialog: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -305,127 +327,157 @@ private fun SettingsSheet(
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        val versionName = remember {
-            runCatching {
-                context.packageManager.getPackageInfo(context.packageName, 0).versionName
-            }.getOrNull().orEmpty().ifBlank { "1.6.0" }
-        }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.background,
+    ) {
+        val versionName = remember { AppUpdater.currentVersionName(context) }
         Column(
             Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
         ) {
             Text(
                 "设置",
                 style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.ExtraBold,
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(2.dp))
             Text(
-                "快捷下载入口与关于",
+                "快捷下载与后台提醒配置",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(16.dp))
 
             SectionLabel("快捷下载")
             Spacer(Modifier.height(8.dp))
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                shadowElevation = 2.dp,
             ) {
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
+                        .padding(14.dp),
                 ) {
                     // ① 复制链接自动提醒（无障碍）
                     SettingRow(
                         icon = Icons.Filled.AccessibilityNew,
                         title = "复制链接自动提醒",
-                        desc = "在抖音/X 里复制链接后弹出悬浮提醒并弹出通知，点一下自动解析。仅监听复制提示，不读取其他内容。注意：重装应用后需重新开启。",
+                        desc = "复制后弹悬浮提醒 + 通知，点一下自动解析",
                         status = if (accessibilityOn) "已开启" else "未开启",
-                        enabled = accessibilityOn,
+                        highlighted = accessibilityOn,
                     )
-                    Spacer(Modifier.height(10.dp))
-                    ActionButton("去开启无障碍服务", primary = true) {
-                        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    Row(Modifier.padding(start = 48.dp, top = 10.dp)) {
+                        ActionButton("去开启无障碍服务", primary = true) {
+                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        }
                     }
 
                     HorizontalDivider(
-                        Modifier.padding(vertical = 14.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant,
+                        Modifier.padding(vertical = 12.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
                     )
 
-                    // ② 后台保活（省电策略 + 自启动）：进程被杀后无障碍服务会失效
+                    // ② 后台保活（省电策略 + 自启动）
                     SettingRow(
                         icon = Icons.Filled.BatteryStd,
-                        title = "后台保活（省电策略 + 自启动）",
-                        desc = "国产 ROM（小米/华为/OPPO/vivo 等）默认限制后台运行会杀进程，导致无障碍服务失效（悬浮条不再弹出）。请在省电策略里设为「无限制」，并打开「自启动」。",
+                        title = "后台保活",
+                        desc = "省电策略设为「无限制」并打开「自启动」",
                         status = "建议设置",
-                        enabled = true,
+                        highlighted = true,
                     )
-                    Spacer(Modifier.height(10.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ActionButton("去设置省电策略") { jumpBattery(context) }
-                        ActionButton("去开启自启动") { jumpAutostart(context) }
+                    Row(
+                        Modifier.padding(start = 48.dp, top = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ActionButton("省电策略") { jumpBattery(context) }
+                        ActionButton("自启动") { jumpAutostart(context) }
                     }
 
                     HorizontalDivider(
-                        Modifier.padding(vertical = 14.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant,
+                        Modifier.padding(vertical = 12.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
                     )
 
-                    // ③ 横幅弹出通知：MIUI 的「悬浮通知」默认关闭，需手动开启
+                    // ③ 横幅弹出通知（整行点击跳转通知通道设置）
                     SettingRow(
                         icon = Icons.Filled.Notifications,
                         title = "横幅弹出通知",
-                        desc = "识别到链接时从顶部弹横幅提醒。MIUI 默认关闭横幅弹出，需在通知分类里开启「悬浮通知」。",
+                        desc = "识别到链接时从顶部弹横幅提醒",
                         status = "需手动开启",
-                        enabled = true,
+                        highlighted = false,
+                        onClick = { openHitChannelSettings(context) },
                     )
-                    Spacer(Modifier.height(10.dp))
-                    ActionButton("去开启横幅通知") { openHitChannelSettings(context) }
 
                     HorizontalDivider(
-                        Modifier.padding(vertical = 14.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant,
+                        Modifier.padding(vertical = 12.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
                     )
 
-                    // ④ 快捷设置磁贴（说明性条目）
+                    // ④ 快捷设置磁贴
                     SettingRow(
                         icon = Icons.Filled.GridView,
                         title = "快捷设置磁贴",
-                        desc = "下拉快捷设置面板 → 编辑 → 添加「视频下载」磁贴，点击即解析剪贴板链接。",
+                        desc = "下拉面板点「视频下载」磁贴",
                         status = "无需授权",
-                        enabled = true,
+                        highlighted = false,
                     )
                 }
             }
 
-            Spacer(Modifier.height(20.dp))
-            SectionLabel("关于与支持")
+            Spacer(Modifier.height(16.dp))
+            SectionLabel("版本与更新")
             Spacer(Modifier.height(8.dp))
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                shadowElevation = 2.dp,
             ) {
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
+                        .padding(14.dp),
                 ) {
-                    // GitHub Star 手动入口
-                    StarSettingsEntry(onOpenRepo = { openGitHubRepo(context) })
+                    val hasNew = latestUpdate != null
+                    val descText = when {
+                        checkingUpdate -> "正在连接 GitHub 检查最新版本…"
+                        hasNew -> "发现新版本 v${latestUpdate!!.versionName}，点击在线下载升级"
+                        upToDateChecked -> "当前版本 v$versionName · 已是最新版本"
+                        else -> "当前版本 v$versionName · 点击检查更新"
+                    }
+                    val pillText = when {
+                        checkingUpdate -> "检查中…"
+                        hasNew -> "新版本 v${latestUpdate!!.versionName}"
+                        upToDateChecked -> "已是最新"
+                        else -> "检查更新"
+                    }
+                    SettingRow(
+                        icon = Icons.Filled.Download,
+                        title = "应用更新",
+                        desc = descText,
+                        status = pillText,
+                        highlighted = hasNew,
+                        onClick = {
+                            if (hasNew) {
+                                onDismiss()
+                                onOpenUpdateDialog()
+                            } else if (!checkingUpdate) {
+                                onCheckUpdate()
+                            }
+                        },
+                    )
                 }
             }
 
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(14.dp))
             Text(
-                "MediaGrab v$versionName · 开源在 GitHub",
+                "MediaGrab v$versionName",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -440,9 +492,11 @@ private fun SettingsSheet(
 private fun SectionLabel(text: String) {
     Text(
         text,
-        style = MaterialTheme.typography.labelLarge,
-        letterSpacing = 1.sp,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.ExtraBold,
+        letterSpacing = 1.2.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 4.dp),
     )
 }
 
@@ -453,10 +507,21 @@ private fun SettingRow(
     title: String,
     desc: String,
     status: String,
-    enabled: Boolean,
+    highlighted: Boolean,
+    onClick: (() -> Unit)? = null,
 ) {
     Row(
-        Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onClick)
+                } else {
+                    Modifier
+                }
+            ),
         verticalAlignment = Alignment.Top,
     ) {
         Box(
@@ -470,7 +535,7 @@ private fun SettingRow(
                 icon,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(19.dp),
             )
         }
         Spacer(Modifier.width(12.dp))
@@ -478,8 +543,9 @@ private fun SettingRow(
             Text(
                 title,
                 style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.Bold,
             )
+            Spacer(Modifier.height(2.dp))
             Text(
                 desc,
                 style = MaterialTheme.typography.bodySmall,
@@ -489,13 +555,15 @@ private fun SettingRow(
         Spacer(Modifier.width(10.dp))
         Surface(
             shape = RoundedCornerShape(999.dp),
-            color = if (enabled) MaterialTheme.colorScheme.primaryContainer
-            else MaterialTheme.colorScheme.surfaceContainerHigh,
+            color = if (highlighted) MaterialTheme.colorScheme.primaryContainer
+            else MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.padding(top = 2.dp),
         ) {
             Text(
                 status,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (enabled) MaterialTheme.colorScheme.onPrimaryContainer
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer
                 else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             )
@@ -503,25 +571,41 @@ private fun SettingRow(
     }
 }
 
-/** 设置面板里的引导按钮：pill 圆角；[primary] 为 true 时用品牌主色填充强调 */
+/** 设置面板里的引导按钮：紧凑胶囊圆角；[primary] 为 true 时用品牌主色填充强调 */
 @Composable
 private fun ActionButton(
     text: String,
     primary: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val padding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
     if (primary) {
-        Button(onClick = onClick, shape = CircleShape) { Text(text) }
+        Button(
+            onClick = onClick,
+            shape = CircleShape,
+            contentPadding = padding,
+            modifier = Modifier.defaultMinSize(minWidth = 1.dp, minHeight = 34.dp),
+        ) {
+            Text(text, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+        }
     } else {
-        FilledTonalButton(onClick = onClick, shape = CircleShape) { Text(text) }
+        FilledTonalButton(
+            onClick = onClick,
+            shape = CircleShape,
+            contentPadding = padding,
+            modifier = Modifier.defaultMinSize(minWidth = 1.dp, minHeight = 34.dp),
+        ) {
+            Text(text, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+        }
     }
 }
 
-/** 顶栏图标按钮：带按压微缩反馈 */
+/** 顶栏图标按钮：带按压微缩反馈与可选新版本提醒圆点 */
 @Composable
 private fun TopBarAction(
     icon: ImageVector,
     contentDescription: String,
+    showBadge: Boolean = false,
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -530,7 +614,19 @@ private fun TopBarAction(
         interactionSource = interactionSource,
         modifier = Modifier.pressScale(interactionSource),
     ) {
-        Icon(icon, contentDescription = contentDescription)
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = contentDescription)
+            if (showBadge) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 2.dp, y = (-2).dp)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.error),
+                )
+            }
+        }
     }
 }
 
@@ -565,8 +661,40 @@ fun MainScreen(
     var showHistory by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showStarPrompt by remember { mutableStateOf(false) }
+    var showManualStarDialog by remember { mutableStateOf(false) }
+    var deletingCard by remember { mutableStateOf<CardState.Success?>(null) }
     var parsedHistory by remember { mutableStateOf(setOf<String>()) }
     var historyLoaded by remember { mutableStateOf(false) }
+    var latestUpdate by remember { mutableStateOf<ReleaseInfo?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var updateDialogFromAuto by remember { mutableStateOf(false) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var upToDateChecked by remember { mutableStateOf(false) }
+
+    fun triggerManualUpdateCheck() {
+        if (checkingUpdate) return
+        checkingUpdate = true
+        scope.launch {
+            when (val res = AppUpdater.checkForUpdate(context)) {
+                is UpdateCheckResult.HasUpdate -> {
+                    latestUpdate = res.info
+                    upToDateChecked = false
+                    showSettings = false
+                    updateDialogFromAuto = false
+                    showUpdateDialog = true
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    latestUpdate = null
+                    upToDateChecked = true
+                    Toast.makeText(context, "当前已是最新版本 v${res.currentVersion}", Toast.LENGTH_SHORT).show()
+                }
+                is UpdateCheckResult.Error -> {
+                    Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                }
+            }
+            checkingUpdate = false
+        }
+    }
 
     fun setCard(url: String, state: CardState) {
         cards = cards.toMutableList().also { list ->
@@ -629,6 +757,16 @@ fun MainScreen(
         }
     }
 
+    fun dismissCardOnly(url: String) {
+        cards = cards.filterNot { it.url == url }
+        links = links.filterNot { it == url }
+    }
+
+    fun CardState.canBatchDownload(): Boolean =
+        this is CardState.Success &&
+            download?.status !is DlStatus.Running &&
+            download?.status !is DlStatus.Done
+
     // 发起下载后写入历史记录（新记录排最前，最多保留 100 条）
     fun recordHistory(entry: HistoryEntry) {
         scope.launch { DownloadHistory.add(context, entry) }
@@ -689,10 +827,11 @@ fun MainScreen(
         }
         val kind = if (v != null && photos.isNotEmpty()) "mixed"
         else if (v != null) "video" else "photo"
+        val now = System.currentTimeMillis()
         recordHistory(
             HistoryEntry(
                 ids = ids, title = result.title.take(40), quality = quality,
-                time = System.currentTimeMillis(), location = location, kind = kind,
+                time = now, location = location, kind = kind,
                 mediaUrl = v?.url ?: photos.first().url,
                 thumbUrl = result.videoCovers.firstOrNull { it.isNotBlank() }
                     ?: result.posterUrl ?: photos.firstOrNull()?.url.orEmpty(),
@@ -701,14 +840,23 @@ fun MainScreen(
         )
         setCard(
             card.url,
-            card.copy(download = DownloadUi(ids, quality, DlStatus.Running(0), location)),
+            card.copy(
+                download = DownloadUi(
+                    ids = ids,
+                    quality = quality,
+                    status = DlStatus.Running(0),
+                    location = location,
+                    files = files,
+                    historyTime = now,
+                ),
+            ),
         )
     }
 
-    // 一键下载所有解析成功的卡片（正在下载中的跳过）
+    // 一键下载所有尚未下载的解析卡片（正在下载中与已下载完成的均跳过，避免重复下载）
     fun downloadAll() {
         val targets = cards.filterIsInstance<CardState.Success>()
-            .filter { it.download?.status !is DlStatus.Running }
+            .filter { it.canBatchDownload() }
         if (targets.isEmpty()) return
         targets.forEach { downloadCard(it) }
         scope.launch { snackbarHostState.showSnackbar("已开始下载 ${targets.size} 条解析结果") }
@@ -783,6 +931,28 @@ fun MainScreen(
         checkClipboardForLinks()
     }
 
+    // 启动清理旧安装包缓存 + 静默检查 GitHub 最新正式版本
+    LaunchedEffect(Unit) {
+        AppUpdater.cleanupOldUpdateFiles(context)
+        when (val res = AppUpdater.checkForUpdate(context)) {
+            is UpdateCheckResult.HasUpdate -> {
+                latestUpdate = res.info
+                if (AppUpdater.shouldAutoCheckNow(context) &&
+                    !AppUpdater.isVersionIgnored(context, res.info.versionName)
+                ) {
+                    AppUpdater.markAutoChecked(context)
+                    updateDialogFromAuto = true
+                    showUpdateDialog = true
+                }
+            }
+            is UpdateCheckResult.UpToDate -> {
+                latestUpdate = null
+                upToDateChecked = true
+            }
+            is UpdateCheckResult.Error -> Unit
+        }
+    }
+
     // 分享进入（冷启动或已运行时 onNewIntent 更新 sharedText）：加入链接并自动解析
     LaunchedEffect(sharedText) {
         val found = extractUrls(sharedText)
@@ -798,16 +968,37 @@ fun MainScreen(
         return
     }
 
-    // 设置面板（快捷下载入口）
+    // 设置面板（快捷下载入口 + 版本检查更新）
     if (showSettings) {
         SettingsSheet(
+            latestUpdate = latestUpdate,
+            checkingUpdate = checkingUpdate,
+            upToDateChecked = upToDateChecked,
+            onCheckUpdate = { triggerManualUpdateCheck() },
+            onOpenUpdateDialog = {
+                updateDialogFromAuto = false
+                showUpdateDialog = true
+            },
             onDismiss = { showSettings = false },
+        )
+    }
+
+    // 应用内在线更新弹窗
+    val updateTarget = latestUpdate
+    if (showUpdateDialog && updateTarget != null) {
+        UpdateDialog(
+            info = updateTarget,
+            currentVersion = remember { AppUpdater.currentVersionName(context) },
+            showIgnoreOption = updateDialogFromAuto,
+            onIgnoreVersion = { AppUpdater.ignoreVersion(context, updateTarget.versionName) },
+            onDismiss = { showUpdateDialog = false },
         )
     }
 
     // GitHub Star 弹窗（下载成功第 3 次首弹，之后按次数/时间节流）
     if (showStarPrompt) {
         StarPromptDialog(
+            manualTrigger = false,
             onDismiss = { showStarPrompt = false },
             onOpenRepo = {
                 openGitHubRepo(context)
@@ -817,6 +1008,61 @@ fun MainScreen(
                 StarPromptStore.dismissForever(context)
                 showStarPrompt = false
             },
+        )
+    }
+
+    // 顶栏 GitHub 图标主动点击：弹出「支持点 Star」弹窗（每次必弹，无「不再提示」）
+    if (showManualStarDialog) {
+        StarPromptDialog(
+            manualTrigger = true,
+            onDismiss = { showManualStarDialog = false },
+            onOpenRepo = {
+                openGitHubRepo(context)
+                showManualStarDialog = false
+            },
+        )
+    }
+
+    // 主界面已下载紧凑条幅侧滑点击红色垃圾桶：弹窗二选一（仅移除卡片 / 同时删除本地文件）
+    deletingCard?.let { target ->
+        val titleText = target.result.title.ifBlank { target.result.author }.ifBlank { "已下载媒体" }
+        DeleteChoiceDialog(
+            title = "删除这条已下载内容",
+            subtitle = titleText,
+            option1Title = "仅移除卡片",
+            option1Desc = "从当前列表移除，保留手机中已下载的文件",
+            option2Title = "移除并删除文件",
+            option2Desc = "同时删除手机存储中的文件与下载历史",
+            onOption1 = {
+                deletingCard = null
+                cards = cards.filterNot { it.url == target.url }
+                links = links.filterNot { it == target.url }
+            },
+            onOption2 = {
+                deletingCard = null
+                cards = cards.filterNot { it.url == target.url }
+                links = links.filterNot { it == target.url }
+                val dl = target.download
+                if (dl != null) {
+                    scope.launch {
+                        val deleted = VideoDownloader.deleteFiles(dl.files)
+                        if (dl.historyTime > 0L) {
+                            DownloadHistory.remove(
+                                context,
+                                HistoryEntry(
+                                    ids = dl.ids,
+                                    title = target.result.title.take(40),
+                                    quality = dl.quality,
+                                    time = dl.historyTime,
+                                    location = dl.location,
+                                ),
+                            )
+                        }
+                        snackbarHostState.showSnackbar("已删除记录与 $deleted 个文件")
+                    }
+                }
+            },
+            onDismiss = { deletingCard = null },
         )
     }
 
@@ -841,55 +1087,265 @@ fun MainScreen(
         }
     }
 
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val pendingParseUrls = remember(links, input, cards) {
+        (links + extractUrls(input))
+            .filter { it.startsWith("http") }
+            .distinct()
+            .filter { u -> cards.none { it.url == u && it !is CardState.Failed } }
+    }
+    val hasBatchDownloadTargets = remember(cards) {
+        cards.any { it.canBatchDownload() }
+    }
+
+    fun submitAndParse() {
+        val fromInput = extractUrls(input)
+        val allToParse = (links + fromInput).distinct()
+        if (fromInput.isNotEmpty()) {
+            links = allToParse
+            input = ""
+        }
+        startParse(allToParse)
+    }
+
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            Row(
+            Column(
                 Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .statusBarsPadding(),
             ) {
-                Text(
-                    "MediaGrab",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.weight(1f))
-                // 顶栏图标顺序（左→右）：GitHub、主题切换、历史、设置
-                // GitHub 仓库：开源地址与 Star 入口
-                TopBarAction(GithubMark, "GitHub") { openGitHubRepo(context) }
-                // 主题循环切换：跟随系统 → 浅色 → 深色
-                TopBarAction(
-                    icon = when (themeMode) {
-                        ThemeMode.SYSTEM -> Icons.Filled.BrightnessAuto
-                        ThemeMode.LIGHT -> Icons.Filled.LightMode
-                        ThemeMode.DARK -> Icons.Filled.DarkMode
-                    },
-                    contentDescription = "切换主题",
-                ) { onThemeModeChange(themeMode.next()) }
-                // 下载历史：查看之前发起的下载任务
-                TopBarAction(Icons.Filled.History, "下载历史") { showHistory = true }
-                // 设置：快捷下载入口（复制提醒无障碍/后台保活/横幅通知/磁贴）
-                TopBarAction(Icons.Filled.Settings, "设置") { showSettings = true }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 8.dp, top = 6.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "MediaGrab",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    // 顶栏图标顺序（左→右）：GitHub、主题切换、历史、设置
+                    TopBarAction(GithubMark, "GitHub") { showManualStarDialog = true }
+                    TopBarAction(
+                        icon = when (themeMode) {
+                            ThemeMode.SYSTEM -> Icons.Filled.BrightnessAuto
+                            ThemeMode.LIGHT -> Icons.Filled.LightMode
+                            ThemeMode.DARK -> Icons.Filled.DarkMode
+                        },
+                        contentDescription = "切换主题",
+                    ) { onThemeModeChange(themeMode.next()) }
+                    TopBarAction(Icons.Filled.History, "下载历史") { showHistory = true }
+                    TopBarAction(
+                        icon = Icons.Filled.Settings,
+                        contentDescription = "设置",
+                        showBadge = latestUpdate != null,
+                    ) { showSettings = true }
+                }
+
+                // 顶部全宽极简胶囊输入框（去掉右侧加号，前置柔和链条微图标 + 按需浮现清空叉号）
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 8.dp),
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isDark) {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                    ) {
+                        BasicTextField(
+                            value = input,
+                            onValueChange = { input = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 14.sp,
+                                letterSpacing = 0.15.sp,
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                            keyboardActions = KeyboardActions(onGo = { submitAndParse() }),
+                            decorationBox = { innerTextField ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(start = 16.dp, end = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Link,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.48f),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Box(
+                                        modifier = Modifier.weight(1f),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        if (input.isEmpty()) {
+                                            Text(
+                                                text = "粘贴或输入分享链接…",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontSize = 14.sp,
+                                                letterSpacing = 0.2.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.50f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        innerTextField()
+                                    }
+                                    AnimatedVisibility(
+                                        visible = input.isNotEmpty(),
+                                        enter = fadeIn(),
+                                        exit = fadeOut(),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .clickable { input = "" },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = "清空输入",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
             }
         },
-        bottomBar = {},
+        bottomBar = {
+            // 底部纯白圆角悬浮托盘 Dock（1:1 等宽对称双胶囊：开始解析 / 全部下载）
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 12.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = if (isDark) {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLowest
+                    },
+                    shadowElevation = 8.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        val parseSource = remember { MutableInteractionSource() }
+                        val canParse = !parsing && pendingParseUrls.isNotEmpty()
+                        FilledTonalButton(
+                            onClick = { submitAndParse() },
+                            enabled = canParse,
+                            shape = CircleShape,
+                            interactionSource = parseSource,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                disabledContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                disabledContentColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.55f),
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .pressScale(parseSource),
+                        ) {
+                            if (parsing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
+                                )
+                                Spacer(Modifier.width(7.dp))
+                            }
+                            Text(
+                                text = when {
+                                    parsing -> "解析中…"
+                                    pendingParseUrls.size > 1 -> "开始解析 · ${pendingParseUrls.size}"
+                                    else -> "开始解析"
+                                },
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.3.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        val dlAllSource = remember { MutableInteractionSource() }
+                        Button(
+                            onClick = { downloadAll() },
+                            enabled = hasBatchDownloadTargets,
+                            shape = CircleShape,
+                            interactionSource = dlAllSource,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                disabledContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.42f),
+                                disabledContentColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.72f),
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .pressScale(dlAllSource),
+                        ) {
+                            Text(
+                                text = "全部下载",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.3.sp,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        },
     ) { innerPadding ->
         Column(
             Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .imePadding()
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 14.dp),
         ) {
-            // 内容区：空状态或解析卡片列表（占据剩余空间，输入/解析按钮固定在底部）
-            if (links.isEmpty() && cards.isEmpty()) {
-                EmptyState(Modifier.weight(1f))
+            if (cards.isEmpty()) {
+                EmptyState(
+                    pendingCount = pendingParseUrls.size,
+                    modifier = Modifier.weight(1f),
+                )
             } else {
-                Spacer(Modifier.height(12.dp))
                 LazyColumn(
+                    contentPadding = PaddingValues(top = 6.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.weight(1f),
                 ) {
@@ -900,9 +1356,12 @@ fun MainScreen(
                                 colors = CardDefaults.cardColors(
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
                                 ),
+                                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                             ) {
                                 Row(
-                                    Modifier.padding(16.dp),
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     CircularProgressIndicator(
@@ -919,64 +1378,69 @@ fun MainScreen(
                                     )
                                 }
                             }
-                            is CardState.Failed -> Card(
-                                shape = RoundedCornerShape(22.dp),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
-                                ),
+                            is CardState.Failed -> SwipeToDismissRightBox(
+                                onDismissed = { dismissCardOnly(card.url) },
                             ) {
-                                Row(
-                                    Modifier.padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                Card(
+                                    shape = RoundedCornerShape(22.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+                                    ),
+                                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                                 ) {
-                                    Box(
+                                    Row(
                                         Modifier
-                                            .size(38.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.errorContainer),
-                                        contentAlignment = Alignment.Center,
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Icon(
-                                            Icons.Filled.ErrorOutline,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onErrorContainer,
-                                            modifier = Modifier.size(20.dp),
-                                        )
+                                        Box(
+                                            Modifier
+                                                .size(38.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.errorContainer),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.ErrorOutline,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                "解析失败",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Medium,
+                                            )
+                                            Text(
+                                                shortReason(card.message),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        FilledTonalButton(
+                                            onClick = { scope.launch { parseOne(card.url) } },
+                                        ) { Text("重试") }
                                     }
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            "解析失败",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Medium,
-                                        )
-                                        Text(
-                                            shortReason(card.message),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Spacer(Modifier.width(8.dp))
-                                    FilledTonalButton(
-                                        onClick = { scope.launch { parseOne(card.url) } },
-                                    ) { Text("重试") }
                                 }
                             }
                             is CardState.Success -> VideoCard(
                                 result = card.result,
                                 download = card.download,
+                                platformLabel = platformOf(card.url),
                                 onDownload = { variant ->
-                                    // 单视频下载：复用统一下载逻辑（平台感知）
                                     downloadCard(card, variant)
                                 },
                                 onDownloadAllVideos = {
-                                    // 多视频卡片一键全部下载：每组最高画质各下一条
                                     downloadCard(card)
                                 },
                                 onDownloadEverything = { variant ->
-                                    // 混合推文一键下载全部：选中画质视频 + 全部图片
                                     downloadCard(card, variant)
                                 },
                                 onDownloadPhoto = { photo, index ->
@@ -986,32 +1450,38 @@ fun MainScreen(
                                         context, mediaId, index, photo,
                                         platform = platform, title = card.result.title,
                                     )
+                                    val now = System.currentTimeMillis()
+                                    val fileList = listOf(
+                                        HistoryFile(
+                                            VideoDownloader.photoFileName(
+                                                card.result.title, mediaId, index, photo.url, platform
+                                            ),
+                                            "Pictures/MediaGrab",
+                                        )
+                                    )
                                     recordHistory(
                                         HistoryEntry(
                                             ids = listOf(id),
                                             title = card.result.title.take(40),
                                             quality = "原图 · 第 ${index + 1} 张",
-                                            time = System.currentTimeMillis(),
+                                            time = now,
                                             location = "Pictures/MediaGrab",
                                             kind = "photo",
                                             mediaUrl = photo.url,
                                             thumbUrl = photo.url,
-                                            files = listOf(
-                                                HistoryFile(
-                                                    VideoDownloader.photoFileName(
-                                                        card.result.title, mediaId, index, photo.url, platform
-                                                    ),
-                                                    "Pictures/MediaGrab",
-                                                )
-                                            ),
+                                            files = fileList,
                                         )
                                     )
                                     setCard(
                                         card.url,
                                         card.copy(
                                             download = DownloadUi(
-                                                id, "原图", DlStatus.Running(0),
+                                                id = id,
+                                                quality = "原图",
+                                                status = DlStatus.Running(0),
                                                 location = "Pictures/MediaGrab",
+                                                files = fileList,
+                                                historyTime = now,
                                             )
                                         ),
                                     )
@@ -1019,75 +1489,15 @@ fun MainScreen(
                                 onDownloadAllPhotos = {
                                     downloadCard(card)
                                 },
+                                onRemoveCard = {
+                                    deletingCard = card
+                                },
+                                onDismissBigCard = {
+                                    dismissCardOnly(card.url)
+                                },
                             )
                         }
                     }
-                }
-            }
-
-            // 输入行（固定在屏幕底部，拇指易触达）
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    singleLine = true,
-                    shape = RoundedCornerShape(24.dp),
-                    placeholder = {
-                        Text(
-                            if (links.isEmpty()) "粘贴视频/图片链接，可一次多条"
-                            else "继续粘贴添加",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { addFromInput() }),
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(8.dp))
-                FilledTonalIconButton(onClick = { addFromInput() }) {
-                    Icon(Icons.Filled.Add, contentDescription = "添加")
-                }
-            }
-
-            // 解析按钮（最底部）+ 一键下载全部解析结果
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Button(
-                    onClick = { startParse(links) },
-                    enabled = !parsing && links.isNotEmpty(),
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp),
-                ) {
-                    Text(
-                        when {
-                            parsing -> "解析中…"
-                            links.isEmpty() -> "粘贴链接后解析"
-                            else -> "解析 ${links.size} 条链接"
-                        }
-                    )
-                }
-                Button(
-                    onClick = { downloadAll() },
-                    enabled = cards.any { it is CardState.Success && it.download?.status !is DlStatus.Running },
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    modifier = Modifier.height(48.dp),
-                ) {
-                    Icon(
-                        Icons.Filled.Download,
-                        contentDescription = "下载全部",
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("全部下载")
                 }
             }
         }
@@ -1095,77 +1505,43 @@ fun MainScreen(
 }
 
 @Composable
-private fun EmptyState(modifier: Modifier = Modifier) {
+private fun EmptyState(
+    modifier: Modifier = Modifier,
+    pendingCount: Int = 0,
+) {
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(24.dp),
+            .padding(horizontal = 28.dp)
+            .padding(bottom = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Box(
-            Modifier
-                .size(104.dp)
-                .clip(BlobShape)
-                .background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                Icons.Filled.PlayArrow,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(48.dp),
-            )
-        }
-        Spacer(Modifier.height(20.dp))
+        AnimatedAppLogoHero(heroSize = 164.dp)
+        Spacer(Modifier.height(12.dp))
         Text(
-            "粘贴链接，开始下载",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
+            text = if (pendingCount > 0) {
+                "已就绪 $pendingCount 条链接"
+            } else {
+                "粘贴链接，即刻抓取"
+            },
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.4.sp,
+            color = MaterialTheme.colorScheme.onSurface,
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
         Text(
-            "支持 15+ 平台的视频、图集与文章\n一次可粘贴多条，自动去重",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            text = if (pendingCount > 0) {
+                "点击下方「开始解析」提取媒体"
+            } else {
+                "复制分享链接切回应用可自动识别"
+            },
+            fontSize = 12.5.sp,
+            letterSpacing = 0.2.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f),
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(16.dp))
-        // 平台覆盖 chips：静态展示（与 isSupportedLink/platformOf 同步维护）
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            listOf(
-                "X", "抖音", "B站", "小红书", "Pinterest", "快手", "微博", "AcFun",
-                "头条", "西瓜", "好看", "最右", "皮皮虾", "皮皮搞笑", "微视", "Pixiv",
-            ).forEach { name ->
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                ) {
-                    Text(
-                        name,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        ) {
-            Text(
-                "从其他 App 点「分享」也能直接发到这里",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-            )
-        }
     }
 }
 

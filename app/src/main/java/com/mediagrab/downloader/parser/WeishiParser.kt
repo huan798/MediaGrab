@@ -108,8 +108,9 @@ object WeishiParser {
                 val size = s.optString("size").toLongOrNull() ?: 0L
                 val coding = s.optInt("videoCoding", 0)
                 val label = qualityLabel(w, h)
+                val realBr = if (size > 0 && durationMs > 0) ((size * 8) / durationSec).toInt() else 0
                 val bitrate = if (size > 0) ((size * 8) / durationSec).toInt() else w * h
-                val cand = Best(VideoVariant(label, bitrate, u), w * h, size, coding == 1)
+                val cand = Best(VideoVariant(label, bitrate, u, realBitrateBps = realBr), w * h, size, coding == 1)
                 val cur = bestByLabel[label]
                 if (cur == null ||
                     (cand.h264 && !cur.h264) ||

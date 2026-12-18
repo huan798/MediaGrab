@@ -1,7 +1,10 @@
 package com.mediagrab.downloader.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.BrokenImage
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -59,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -87,6 +92,9 @@ import java.util.Locale
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(onBack: () -> Unit) {
+    // 拦截系统侧滑返回手势与物理返回键，返回 App 主界面而非退出到桌面
+    BackHandler(onBack = onBack)
+
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -249,12 +257,24 @@ fun HistoryScreen(onBack: () -> Unit) {
         )
     }
 
-    // ── 全屏媒体浏览器：左右滑动切换全部媒体（视频播放 / 图片大图） ──
+    // ── 全屏媒体浏览器：单视频直接走现代控制层 PlayerDialog，多文件/图片走横滑 MediaViewerDialog ──
     viewingEntry?.let { entry ->
-        MediaViewerDialog(entry = entry, onDismiss = { viewingEntry = null })
+        val singleLocalVideo = entry.files.singleOrNull()
+            ?.takeIf { it.name.endsWith(".mp4", ignoreCase = true) }
+            ?.let { VideoDownloader.localFile(it) }
+        if (singleLocalVideo != null) {
+            PlayerDialog(
+                title = entry.title,
+                url = android.net.Uri.fromFile(singleLocalVideo).toString(),
+                onDismiss = { viewingEntry = null },
+            )
+        } else {
+            MediaViewerDialog(entry = entry, onDismiss = { viewingEntry = null })
+        }
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             Row(
@@ -337,11 +357,11 @@ fun HistoryScreen(onBack: () -> Unit) {
 }
 
 /**
- * 删除/清空选择弹窗：标题带红色图标徽章，两个选项卡片（图标 + 标题 + 说明），底部取消。
- * 选项一 = 仅删记录；选项二 = 连文件一起删（红色强调）。
+ * M3 Expressive 风格删除/清空选择弹窗：
+ * 28dp 大圆角高对比卡片 + 顶部居中珊瑚红徽章 + 作品标题胶囊 + 两张分层动作卡 + 全宽取消胶囊。
  */
 @Composable
-private fun DeleteChoiceDialog(
+internal fun DeleteChoiceDialog(
     title: String,
     subtitle: String,
     option1Title: String,
@@ -352,69 +372,126 @@ private fun DeleteChoiceDialog(
     onOption2: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val cardBg = if (isDark) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLowest
+    }
+    val badgeBg = if (isDark) Color(0xFF4C1D24) else Color(0xFFFFEBEE)
+    val cancelSource = remember { MutableInteractionSource() }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = cardBg,
+            shadowElevation = 14.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                // 顶部居中珊瑚红图标徽章
                 Box(
-                    Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.errorContainer),
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(badgeBg),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        Icons.Outlined.Delete,
+                        imageVector = Icons.Outlined.Delete,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.size(20.dp),
+                        tint = Color(0xFFEF4444),
+                        modifier = Modifier.size(26.dp),
                     )
                 }
-                Spacer(Modifier.width(12.dp))
+
+                Spacer(Modifier.height(14.dp))
+
+                // 居中大标题
                 Text(
-                    title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
                 )
-            }
-        },
-        text = {
-            Column {
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(16.dp))
+
+                if (subtitle.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                    ) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(18.dp))
+
+                // 选项一：温和移除记录
                 DeleteOptionCard(
                     icon = Icons.Outlined.Delete,
                     iconDesc = option1Title,
                     title = option1Title,
                     desc = option1Desc,
                     destructive = false,
+                    isDark = isDark,
                     onClick = onOption1,
                 )
+
                 Spacer(Modifier.height(10.dp))
+
+                // 选项二：同时删除本地文件（清透珊瑚红警示卡）
                 DeleteOptionCard(
                     icon = Icons.Filled.DeleteForever,
                     iconDesc = option2Title,
                     title = option2Title,
                     desc = option2Desc,
                     destructive = true,
+                    isDark = isDark,
                     onClick = onOption2,
                 )
+
+                Spacer(Modifier.height(14.dp))
+
+                // 底部全宽取消胶囊
+                Surface(
+                    onClick = onDismiss,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    interactionSource = cancelSource,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .pressScale(cancelSource),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "取消",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
             }
-        },
-        confirmButton = {},
-        dismissButton = {},
-    )
+        }
+    }
 }
 
-/** 弹窗里的单个选项卡片：左侧图标 + 标题与说明，destructive 用红色强调 */
+/** 弹窗里的分层选项卡片：40dp 圆角图标框 + 标题/说明 + 右侧箭头 + 按压微缩回弹 */
 @Composable
 private fun DeleteOptionCard(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -422,49 +499,85 @@ private fun DeleteOptionCard(
     title: String,
     desc: String,
     destructive: Boolean,
+    isDark: Boolean,
     onClick: () -> Unit,
 ) {
-    val accent = if (destructive) MaterialTheme.colorScheme.error
-    else MaterialTheme.colorScheme.onSurfaceVariant
-    Box(
-        Modifier
+    val source = remember { MutableInteractionSource() }
+    val containerBg = when {
+        destructive && isDark -> Color(0xFF3A161B)
+        destructive -> Color(0xFFFFF1F2)
+        isDark -> MaterialTheme.colorScheme.surfaceContainerHighest
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val borderStroke = if (destructive) {
+        BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = if (isDark) 0.38f else 0.25f))
+    } else {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+    }
+    val iconBoxBg = if (destructive) {
+        Color(0xFFEF4444).copy(alpha = if (isDark) 0.22f else 0.14f)
+    } else {
+        MaterialTheme.colorScheme.primaryContainer
+    }
+    val iconTint = if (destructive) {
+        if (isDark) Color(0xFFFF8A80) else Color(0xFFDC2626)
+    } else {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    }
+    val titleColor = if (destructive) {
+        if (isDark) Color(0xFFFF8A80) else Color(0xFFDC2626)
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        color = containerBg,
+        border = borderStroke,
+        interactionSource = source,
+        modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(
-                if (destructive) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
-                else MaterialTheme.colorScheme.surfaceContainerLowest
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .pressScale(source),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Box(
-                Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (destructive) MaterialTheme.colorScheme.error.copy(alpha = 0.15f)
-                        else MaterialTheme.colorScheme.surfaceContainerHigh
-                    ),
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(iconBoxBg),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(icon, iconDesc, tint = accent, modifier = Modifier.size(19.dp))
+                Icon(icon, iconDesc, tint = iconTint, modifier = Modifier.size(20.dp))
             }
             Spacer(Modifier.width(12.dp))
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = if (destructive) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurface,
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = titleColor,
                 )
+                Spacer(Modifier.height(2.dp))
                 Text(
-                    desc,
-                    style = MaterialTheme.typography.labelSmall,
+                    text = desc,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = if (destructive) iconTint.copy(alpha = 0.7f)
+                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }
@@ -475,7 +588,7 @@ private fun DeleteOptionCard(
  * 某个文件被外部删除时该页显示占位，不影响其他页浏览。
  */
 @Composable
-private fun MediaViewerDialog(entry: HistoryEntry, onDismiss: () -> Unit) {
+internal fun MediaViewerDialog(entry: HistoryEntry, onDismiss: () -> Unit) {
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -614,114 +727,129 @@ private fun HistoryRow(
     val missing = entry.files.isNotEmpty() && primaryFile == null &&
         (status == null || status is DlStatus.Done || status is DlStatus.Error)
 
-    Card(
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
-        ),
+    SwipeRevealDeleteBox(
+        onDelete = onDelete,
+        actionShape = RoundedCornerShape(22.dp),
     ) {
-        Row(
-            Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Card(
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         ) {
-            // 方形媒体卡片：封面帧/图片缩略图，视频带播放键；点击放大播放或弹重下确认
-            Box(
+            Row(
                 Modifier
-                    .size(72.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .clickable(onClick = onOpen),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (entry.thumbUrl.isNotBlank() && !missing) {
-                    AsyncImage(
-                        entry.thumbUrl,
-                        contentDescription = "媒体缩略图，点击查看",
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop,
-                    )
-                    if (entry.kind != "photo") {
-                        Box(
-                            Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.55f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                Icons.Filled.PlayArrow,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp),
-                            )
+                // 方形媒体卡片：封面帧/图片缩略图，视频带播放键；点击放大播放或弹重下确认
+                Box(
+                    Modifier
+                        .size(68.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .clickable(onClick = onOpen),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (entry.thumbUrl.isNotBlank() && !missing) {
+                        AsyncImage(
+                            entry.thumbUrl,
+                            contentDescription = "媒体缩略图，点击查看",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                        if (entry.kind != "photo") {
+                            Box(
+                                Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.90f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Filled.PlayArrow,
+                                    contentDescription = null,
+                                    tint = Color(0xFF4C5BD4),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
+                    } else {
+                        Icon(
+                            if (missing) Icons.Filled.BrokenImage else Icons.Filled.Download,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(26.dp),
+                        )
                     }
-                } else {
-                    Icon(
-                        if (missing) Icons.Filled.BrokenImage else Icons.Filled.Download,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(26.dp),
-                    )
                 }
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(
-                Modifier
-                    .weight(1f)
-                    .clickable(onClick = onOpen),
-            ) {
-                Text(
-                    entry.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    buildString {
-                        append(entry.quality)
-                        append(" · ")
-                        append(timeText)
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    when {
-                        missing -> "文件已删除 · 保存于 ${entry.location}"
-                        status is DlStatus.Running -> "下载中 ${status.percent}%"
-                        else -> "保存于 ${entry.location}"
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = when {
-                        missing -> MaterialTheme.colorScheme.error
-                        status is DlStatus.Running -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (!missing && status is DlStatus.Running) {
-                    Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(
-                        progress = { status.percent / 100f },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp)),
+                Spacer(Modifier.width(12.dp))
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .clickable(onClick = onOpen),
+                ) {
+                    Text(
+                        entry.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        buildString {
+                            append(entry.quality)
+                            append(" · ")
+                            append(timeText)
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    val savedGreen = Color(0xFF1A936F)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (!missing && status !is DlStatus.Running && status !is DlStatus.Error) {
+                            Icon(
+                                Icons.Filled.CheckCircle,
+                                contentDescription = null,
+                                tint = savedGreen,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        Text(
+                            when {
+                                missing -> "文件已删除 · 点击重新下载"
+                                status is DlStatus.Running -> "下载中 ${status.percent}%"
+                                else -> "已保存 · ${entry.location}"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (!missing && status !is DlStatus.Running) FontWeight.SemiBold else FontWeight.Normal,
+                            color = when {
+                                missing -> MaterialTheme.colorScheme.error
+                                status is DlStatus.Running -> MaterialTheme.colorScheme.primary
+                                else -> savedGreen
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (!missing && status is DlStatus.Running) {
+                        Spacer(Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { status.percent / 100f },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                        )
+                    }
                 }
-            }
-            // 单条删除（与顶部垃圾桶同功能，仅针对本条）
-            IconButton(onClick = onDelete) {
-                Icon(
-                    Icons.Outlined.Delete,
-                    contentDescription = "删除这条记录",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
     }

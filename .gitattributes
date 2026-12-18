@@ -1,0 +1,4 @@
+# Ensure Unix shell scripts keep LF line endings for Linux CI (GitHub Actions)
+gradlew text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf

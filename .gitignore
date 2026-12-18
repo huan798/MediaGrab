@@ -1,24 +1,28 @@
-# Gradle
+# Gradle & Kotlin caches
 .gradle/
+.kotlin/
 build/
+**/build/
 
-# Android Studio / IDEA
+# Android Studio / IntelliJ IDEA
 .idea/
 *.iml
 local.properties
 
-# Kotlin
+# Keystore & signing secrets (never commit!)
+*.jks
+*.keystore
+keystore.properties
+
+# Compiled binaries & packages
 *.class
-
-# OS
-.DS_Store
-Thumbs.db
-
-# 构建产物
 *.apk
 *.aab
-!debug-key.keystore
+*.ap_
+*.dex
 
-# WorkBuddy 本地数据（截图/日志）
+# OS & local tooling
+.DS_Store
+Thumbs.db
 .workbuddy/
 .env

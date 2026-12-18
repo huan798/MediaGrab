@@ -4,9 +4,15 @@ import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
@@ -38,6 +44,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -56,6 +63,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,9 +93,11 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -107,29 +117,47 @@ private data class SeekHint(val label: String, val seq: Int)
 fun PlayerDialog(
     title: String,
     url: String,
-    headers: Map<String, String>,
+    headers: Map<String, String> = emptyMap(),
+    audioUrl: String? = null,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val haptic = LocalHapticFeedback.current
 
-    // 播放器实例：按 url 构建，退出即释放
-    val exoPlayer = remember(url) {
+    // 播放器实例：同时兼容 http(s)（带平台请求头）与 file:// 本地视频；DASH 音视频分离流自动 MergingMediaSource 合流
+    val exoPlayer = remember(url, audioUrl) {
         val httpFactory = DefaultHttpDataSource.Factory()
             .setDefaultRequestProperties(headers)
             .setAllowCrossProtocolRedirects(true)
+        val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
         ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setMediaSourceFactory(mediaSourceFactory)
             .build()
             .apply {
-                setMediaItem(MediaItem.fromUri(url))
+                if (!audioUrl.isNullOrBlank() && !url.startsWith("file:")) {
+                    val vSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(url))
+                    val aSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(audioUrl))
+                    setMediaSource(MergingMediaSource(vSource, aSource))
+                } else {
+                    setMediaItem(MediaItem.fromUri(url))
+                }
                 prepare()
                 playWhenReady = true
             }
     }
     DisposableEffect(exoPlayer) {
-        onDispose { exoPlayer.release() }
+        val activity = context as? Activity
+        onDispose {
+            exoPlayer.release()
+            // 若在横屏态直接关闭弹窗，自动恢复默认方向，避免主界面锁死在横屏
+            if (activity != null &&
+                activity.requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            ) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
     }
 
     var controlsVisible by remember { mutableStateOf(true) }
@@ -138,6 +166,8 @@ fun PlayerDialog(
     var duration by remember { mutableStateOf(0L) }
     var isDragging by remember { mutableStateOf(false) }
     var speed by remember { mutableStateOf(1f) }
+    val currentSpeed by rememberUpdatedState(speed)
+    var isLongPressSpeed by remember { mutableStateOf(false) }
     var controlsTick by remember { mutableIntStateOf(0) }
     var hint by remember { mutableStateOf<SeekHint?>(null) }
     var hintSeq by remember { mutableIntStateOf(0) }
@@ -217,12 +247,37 @@ fun PlayerDialog(
                 modifier = Modifier.fillMaxSize(),
             )
 
-            // 手势层：单击切换控制层；双击分区快退/快进/播放暂停
+            // 手势层：单击切换控制层；双击分区快退/快进/播放暂停；长按左/右侧 1/3 临时 2.0x 倍速播放
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(exoPlayer) {
                         detectTapGestures(
+                            onPress = {
+                                try {
+                                    tryAwaitRelease()
+                                } finally {
+                                    if (isLongPressSpeed) {
+                                        isLongPressSpeed = false
+                                        exoPlayer.setPlaybackSpeed(currentSpeed)
+                                    }
+                                }
+                            },
+                            onLongPress = { offset ->
+                                val w = size.width.toFloat()
+                                if (offset.x < w / 3f || offset.x > w * 2f / 3f) {
+                                    isLongPressSpeed = true
+                                    controlsVisible = false
+                                    if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                                        exoPlayer.seekTo(0L)
+                                    }
+                                    if (!exoPlayer.playWhenReady) {
+                                        exoPlayer.play()
+                                    }
+                                    exoPlayer.setPlaybackSpeed(2.0f)
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                            },
                             onTap = { controlsVisible = !controlsVisible },
                             onDoubleTap = { offset ->
                                 val w = size.width.toFloat()
@@ -311,7 +366,7 @@ fun PlayerDialog(
                             Spacer(Modifier.width(8.dp))
                         }
 
-                        // 中央控制：±10 秒 + 74dp 播放/暂停
+                        // 中央控制：±10 秒 + 74dp 播放/暂停（深色半透明底衬 + 细白描边，黑白画面均清晰）
                         Row(
                             modifier = Modifier.align(Alignment.Center),
                             verticalAlignment = Alignment.CenterVertically,
@@ -320,7 +375,8 @@ fun PlayerDialog(
                             CircleControlButton(
                                 onClick = { seekBy(-10_000L) },
                                 size = 44.dp,
-                                containerColor = Color.White.copy(alpha = 0.10f),
+                                containerColor = Color.Black.copy(alpha = 0.45f),
+                                borderColor = Color.White.copy(alpha = 0.22f),
                             ) {
                                 Icon(
                                     Icons.Filled.Replay10,
@@ -332,8 +388,8 @@ fun PlayerDialog(
                             CircleControlButton(
                                 onClick = togglePlayPause,
                                 size = 74.dp,
-                                containerColor = Color.White.copy(alpha = 0.16f),
-                                borderColor = Color.White.copy(alpha = 0.25f),
+                                containerColor = Color.Black.copy(alpha = 0.50f),
+                                borderColor = Color.White.copy(alpha = 0.32f),
                             ) {
                                 Icon(
                                     imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
@@ -345,7 +401,8 @@ fun PlayerDialog(
                             CircleControlButton(
                                 onClick = { seekBy(10_000L) },
                                 size = 44.dp,
-                                containerColor = Color.White.copy(alpha = 0.10f),
+                                containerColor = Color.Black.copy(alpha = 0.45f),
+                                borderColor = Color.White.copy(alpha = 0.22f),
                             ) {
                                 Icon(
                                     Icons.Filled.Forward10,
@@ -472,6 +529,64 @@ fun PlayerDialog(
                 }
             }
 
+            // 长按左/右侧 2.0x 倍速播放指示胶囊（顶部安全区居中 + 双箭头呼吸脉冲）
+            AnimatedVisibility(
+                visible = isLongPressSpeed,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(top = 18.dp),
+            ) {
+                val pulseTransition = rememberInfiniteTransition(label = "fastForwardPulse")
+                val arrowShift by pulseTransition.animateFloat(
+                    initialValue = -2f,
+                    targetValue = 3f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 480, easing = LinearEasing),
+                        repeatMode = RepeatMode.Reverse,
+                    ),
+                    label = "arrowShift",
+                )
+                val arrowAlpha by pulseTransition.animateFloat(
+                    initialValue = 0.55f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 480, easing = LinearEasing),
+                        repeatMode = RepeatMode.Reverse,
+                    ),
+                    label = "arrowAlpha",
+                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.68f))
+                        .border(1.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.FastForward,
+                        contentDescription = null,
+                        tint = Color(0xFF9F92FF),
+                        modifier = Modifier
+                            .size(18.dp)
+                            .graphicsLayer {
+                                translationX = arrowShift
+                                alpha = arrowAlpha
+                            },
+                    )
+                    Text(
+                        text = "2.0x 倍速播放中",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
             // 双击提示 pill（-10s / +10s / 播放暂停），1 秒后自动消失
             hint?.let { h ->
                 Box(
@@ -594,11 +709,11 @@ private fun PlayerSlider(
                 size = Size(trackWidth, trackHeight),
                 cornerRadius = corner,
             )
-            // 已播放轨道
+            // 已播放轨道（方案 1 预览稿品牌紫蓝 #7C6BFF）
             val activeWidth = trackWidth * fraction
             if (activeWidth > 0f) {
                 drawRoundRect(
-                    color = Color.White,
+                    color = Color(0xFF7C6BFF),
                     topLeft = Offset(startX, top),
                     size = Size(activeWidth, trackHeight),
                     cornerRadius = corner,

@@ -311,12 +311,18 @@ object BilibiliParser {
                     }
                 }
                 val label = "$desc MP4"
+                val segSize = seg.optLong("size", 0L)
+                val segLenMs = seg.optLong("length", 0L)
+                val mp4Bps = if (segSize > 0L && segLenMs > 0L) {
+                    ((segSize * 8000L) / segLenMs).toInt()
+                } else 0
                 if (variants.none { it.quality == label }) {
                     variants.add(
                         VideoVariant(
                             quality = label,
                             bitrate = if (highQuality) 10_000_000 + q else q,
                             url = u,
+                            realBitrateBps = mp4Bps,
                         ),
                     )
                 }
@@ -534,12 +540,14 @@ object BilibiliParser {
         ).orEmpty()
         if (vUrl.isBlank()) return null
         val auds = dash.optJSONArray("audio")
+        var aBestObj: JSONObject? = null
         val aUrl = if (auds != null && auds.length() > 0) {
             var aBest: JSONObject? = auds.optJSONObject(0)
             for (i in 1 until auds.length()) {
                 val c = auds.optJSONObject(i) ?: continue
                 if (c.optLong("bandwidth", 0) > (aBest?.optLong("bandwidth", 0) ?: 0)) aBest = c
             }
+            aBestObj = aBest
             aBest?.let {
                 pickUrl(
                     it.optString("baseUrl").ifBlank { it.optString("base_url") },
@@ -556,11 +564,15 @@ object BilibiliParser {
             16 -> "360P 流畅"
             else -> "${qn}P"
         }
+        val vBw = b.optInt("bandwidth", 0)
+        val aBw = aBestObj?.optInt("bandwidth", 0) ?: 0
+        val realBps = if (vBw > 0) vBw + aBw else 0
         return VideoVariant(
             quality = "$desc DASH",
             bitrate = 20_000_000 + qn,
             url = vUrl,
             audioUrl = httpsUrl(aUrl),
+            realBitrateBps = realBps,
         )
     }
 

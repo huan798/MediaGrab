@@ -3,6 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- App 内在线更新：下载最新 APK 后调起系统安装器覆盖升级 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- 悬浮提醒条：无障碍检测到复制链接后显示「点此下载」提醒（设置里可引导授权） -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- 常驻通知快捷入口（Android 13+ 运行时申请） -->
@@ -57,19 +59,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- 支持从 X App 的「分享」直接分享链接到本应用 -->
+            <!-- 支持从其他 App 的「分享」直接分享链接到本应用 -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
-
-        <!-- 仅调试用：adb 注入剪贴板以自动化测试剪贴板自动解析（代码内在非 debug 构建直接 return） -->
-        <receiver
-            android:name=".DebugClipboardReceiver"
-            android:exported="true"
-            tools:ignore="ExportedReceiver" />
 
         <!-- 复制链接提醒（无障碍）：检测抖音/X 等复制提示 → 悬浮提醒 → 点击跳回本应用自动解析 -->
         <service
@@ -96,5 +92,16 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+
+        <!-- App 内更新安装包安全共享 URI（仅开放 updates 缓存子目录） -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

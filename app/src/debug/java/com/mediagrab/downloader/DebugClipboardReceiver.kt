@@ -9,9 +9,8 @@ import android.content.pm.ApplicationInfo
 import android.util.Log
 
 /**
- * 调试用：通过 adb 注入剪贴板内容，用于自动化测试剪贴板自动解析链路。
- * 仅在 debug 构建下生效：
- *   adb shell am broadcast -n com.mediagrab.downloader/.DebugClipboardReceiver --es text "https://x.com/..."
+ * 仅 Debug 源集包含：通过 adb 注入剪贴板内容，用于本地自动化测试剪贴板解析链路。
+ * Release 正式安装包物理不包含此类与清单声明。
  */
 class DebugClipboardReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {

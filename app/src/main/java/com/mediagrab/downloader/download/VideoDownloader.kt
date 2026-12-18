@@ -33,11 +33,15 @@ data class DownloadUi(
     val quality: String,
     val status: DlStatus,
     val location: String = "Movies/MediaGrab",
+    val files: List<HistoryFile> = emptyList(),
+    val historyTime: Long = 0L,
 ) {
     constructor(
         id: Long, quality: String, status: DlStatus,
         location: String = "Movies/MediaGrab",
-    ) : this(listOf(id), quality, status, location)
+        files: List<HistoryFile> = emptyList(),
+        historyTime: Long = 0L,
+    ) : this(listOf(id), quality, status, location, files, historyTime)
 }
 
 sealed interface DlStatus {
@@ -76,6 +80,7 @@ object VideoDownloader {
      * （MP4 单文件不受影响）→ DASH 分轨改 OkHttp 直连，进度挂在合成 id 注册表。
      */
     private val dashJobs = ConcurrentHashMap<Long, DlStatus>()
+    private val dashDoneBytes = ConcurrentHashMap<Long, Long>()
     private val nextSyntheticId = AtomicLong(-1)
 
     /**
@@ -275,15 +280,39 @@ object VideoDownloader {
                 val segments = parseHlsSegments(variant.url, headers)
                 if (segments.isEmpty()) throw IOException("m3u8 无可用分片")
                 tsFile.outputStream().use { os ->
+                    var written = 0L
+                    val buf = ByteArray(128 * 1024)
                     segments.forEachIndexed { idx, segUrl ->
                         val req = Request.Builder().url(segUrl)
                             .apply { headers.forEach { (k, v) -> header(k, v) } }.build()
                         http.newCall(req).execute().use { resp ->
                             if (!resp.isSuccessful) throw IOException("分片 HTTP ${resp.code}")
-                            resp.body?.byteStream()?.use { it.copyTo(os) } ?: throw IOException("分片空响应体")
+                            val input = resp.body?.byteStream() ?: throw IOException("分片空响应体")
+                            input.use { ins ->
+                                while (true) {
+                                    val n = ins.read(buf)
+                                    if (n < 0) break
+                                    os.write(buf, 0, n)
+                                    written += n
+                                    val pct = (((idx * 100) + 50) / segments.size).coerceIn(0, 98)
+                                    val estTotal = if (idx >= 1) written * segments.size / (idx + 1) else 0L
+                                    dashJobs[id] = DlStatus.Running(
+                                        percent = pct,
+                                        downloadedBytes = written,
+                                        totalBytes = if (estTotal >= written) estTotal else 0L,
+                                    )
+                                }
+                            }
                         }
-                        dashJobs[id] = DlStatus.Running(((idx + 1) * 100 / segments.size).coerceIn(0, 99))
+                        val pct = ((idx + 1) * 100 / segments.size).coerceIn(0, 99)
+                        val estTotal = written * segments.size / (idx + 1)
+                        dashJobs[id] = DlStatus.Running(
+                            percent = pct,
+                            downloadedBytes = written,
+                            totalBytes = if (estTotal >= written) estTotal else written,
+                        )
                     }
+                    dashDoneBytes[id] = written
                 }
                 if (tsFile.length() <= 0L) throw IOException("分片内容为空")
                 val remuxed = TsMuxer.remux(tsFile.absolutePath, mp4File.absolutePath)
@@ -353,7 +382,14 @@ object VideoDownloader {
         val tmp = File(dir, "${System.currentTimeMillis()}_${-id}.$ext")
         mergeScope.launch {
             try {
-                httpDownload(url, headers, tmp) { p -> dashJobs[id] = DlStatus.Running(p) }
+                httpDownload(url, headers, tmp) { p, read, total ->
+                    dashJobs[id] = DlStatus.Running(
+                        percent = p,
+                        downloadedBytes = read,
+                        totalBytes = total,
+                    )
+                }
+                dashDoneBytes[id] = tmp.length()
                 if (tmp.length() > 0) contributeToGallery(context, tmp, finalName, isVideo)
                 dashJobs[id] = DlStatus.Done
             } catch (e: Exception) {
@@ -392,14 +428,24 @@ object VideoDownloader {
             try {
                 coroutineScope {
                     val vJob = launch(Dispatchers.IO) {
-                        httpDownload(variant.url, headers, vFile) { p ->
-                            dashJobs[vId] = DlStatus.Running(p)
+                        httpDownload(variant.url, headers, vFile) { p, read, total ->
+                            dashJobs[vId] = DlStatus.Running(
+                                percent = p,
+                                downloadedBytes = read,
+                                totalBytes = total,
+                            )
                         }
+                        dashDoneBytes[vId] = vFile.length()
                     }
                     val aJob = launch(Dispatchers.IO) {
-                        httpDownload(variant.audioUrl!!, headers, aFile) { p ->
-                            dashJobs[aId] = DlStatus.Running(p)
+                        httpDownload(variant.audioUrl!!, headers, aFile) { p, read, total ->
+                            dashJobs[aId] = DlStatus.Running(
+                                percent = p,
+                                downloadedBytes = read,
+                                totalBytes = total,
+                            )
                         }
+                        dashDoneBytes[aId] = aFile.length()
                     }
                     vJob.join(); aJob.join()
                 }
@@ -421,12 +467,12 @@ object VideoDownloader {
         return listOf(vId, aId)
     }
 
-    /** OkHttp 流式下载（跟随重定向，带平台请求头，按已下字节回报百分比） */
+    /** OkHttp 流式下载（跟随重定向，带平台请求头，按已下字节回报百分比与真实字节数） */
     private fun httpDownload(
         url: String,
         headers: Map<String, String>,
         file: File,
-        onProgress: (Int) -> Unit,
+        onProgress: (percent: Int, downloadedBytes: Long, totalBytes: Long) -> Unit,
     ) {
         val req = Request.Builder().url(url).apply {
             headers.forEach { (k, v) -> header(k, v) }
@@ -434,7 +480,7 @@ object VideoDownloader {
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
             val body = resp.body ?: throw IOException("空响应体")
-            val total = body.contentLength()
+            val total = body.contentLength().coerceAtLeast(0L)
             file.outputStream().use { out ->
                 val buf = ByteArray(256 * 1024)
                 var read = 0L
@@ -444,9 +490,8 @@ object VideoDownloader {
                     if (n < 0) break
                     out.write(buf, 0, n)
                     read += n
-                    if (total > 0) {
-                        onProgress(((read * 100) / total).toInt().coerceIn(0, 100))
-                    }
+                    val pct = if (total > 0L) ((read * 100L) / total).toInt().coerceIn(0, 99) else 0
+                    onProgress(pct, read, total)
                 }
             }
         }
@@ -644,7 +689,12 @@ object VideoDownloader {
         for (id in ids) {
             when (val s = queryStatus(context, id)) {
                 DlStatus.Error -> anyError = true
-                DlStatus.Done -> {}
+                DlStatus.Done -> {
+                    percentSum += 100
+                    val doneBytes = dashDoneBytes[id] ?: 0L
+                    downloadedSum += doneBytes
+                    totalSum += doneBytes
+                }
                 is DlStatus.Running -> {
                     allDone = false
                     percentSum += s.percent
@@ -657,14 +707,16 @@ object VideoDownloader {
         return when {
             anyError -> {
                 speedSamples.remove(key)
+                ids.forEach { dashDoneBytes.remove(it) }
                 DlStatus.Error
             }
             allDone -> {
                 speedSamples.remove(key)
+                ids.forEach { dashDoneBytes.remove(it) }
                 DlStatus.Done
             }
             else -> DlStatus.Running(
-                percent = percentSum / ids.size,
+                percent = (percentSum / ids.size).coerceIn(0, 99),
                 downloadedBytes = downloadedSum,
                 totalBytes = totalSum,
                 speedBps = sampleSpeedBps(key, downloadedSum),

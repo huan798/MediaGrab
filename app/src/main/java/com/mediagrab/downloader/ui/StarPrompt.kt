@@ -4,29 +4,44 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 
 // ───────────────────────────── 纯逻辑层（不依赖 android.*，可在普通 JVM 单测中运行） ─────────────────────────────
 
@@ -153,89 +168,197 @@ object StarPromptStore {
 
 private const val GITHUB_REPO_URL = "https://github.com/huan798/MediaGrab"
 
+private val SUPPORTED_PLATFORMS = listOf(
+    "X", "抖音", "B站", "小红书", "快手", "微博", "AcFun", "Pinterest",
+    "Pixiv", "头条", "西瓜", "好看", "最右", "皮皮虾", "皮皮搞笑", "微视",
+)
+
 /**
- * 「喜欢 MediaGrab 吗？」弹窗。
- * - 主按钮「去点 Star」→ [onOpenRepo]
- * - 关闭按钮「以后再说」及点外部/返回 → [onDismiss]
- * - 正文下方「不再提示」→ [onNeverShowAgain]（调用方负责持久化永久关闭并关窗）
+ * M3 Expressive 风格「关于与支持点 Star」弹窗：
+ * - 顶栏 GitHub 图标主动点击时传入 [manualTrigger] = true：整合功能介绍、15+ 支持平台列表与点 Star 入口；
+ * - 下载成功达阈值自动弹出时 [manualTrigger] = false：精简礼貌提示并保留「不再提示」。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StarPromptDialog(
     onDismiss: () -> Unit,
     onOpenRepo: () -> Unit,
-    onNeverShowAgain: () -> Unit,
+    onNeverShowAgain: () -> Unit = {},
+    manualTrigger: Boolean = false,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("喜欢 MediaGrab 吗？") },
-        text = {
-            Column {
+    val context = LocalContext.current
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val cardBg = if (isDark) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLowest
+    }
+    val versionName = remember {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull().orEmpty().ifBlank { "1.0.0" }
+    }
+    val starBtnSource = remember { MutableInteractionSource() }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = cardBg,
+            shadowElevation = 14.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                // 品牌矢量渐变 M+↓ 徽章
+                BrandLogoBadge(size = 56.dp)
+
+                Spacer(Modifier.height(12.dp))
+
                 Text(
-                    "MediaGrab 是一个免费开源项目，没有广告，也不收费。" +
-                        "如果它帮到了你，欢迎去 GitHub 点个 Star 支持作者。",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = if (manualTrigger) "MediaGrab" else "喜欢 MediaGrab 吗？",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    textAlign = TextAlign.Center,
                 )
-                Spacer(Modifier.height(4.dp))
-                TextButton(
-                    onClick = onNeverShowAgain,
-                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+
+                Spacer(Modifier.height(6.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
                 ) {
                     Text(
-                        "不再提示",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = "v$versionName · 免费开源无广告",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onOpenRepo) { Text("去点 Star") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("以后再说") }
-        },
-    )
-}
 
-/**
- * 设置面板里的手动入口行：36dp tonal 图标容器（GitHub 章）+ 标题 + 说明 + 右侧「去 GitHub」按钮。
- * 排版/字重对齐 SettingsSheet 卡片行风格（titleSmall Medium + bodySmall onSurfaceVariant + FilledTonalButton）。
- */
-@Composable
-fun StarSettingsEntry(onOpenRepo: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                GithubMark,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(20.dp),
-            )
+                Spacer(Modifier.height(14.dp))
+
+                // 功能特性与 15+ 支持平台内嵌卡片（从原首屏优雅迁移至此）
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (isDark) {
+                        MaterialTheme.colorScheme.surfaceContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    ) {
+                        Text(
+                            text = "免登录无水印抓取视频、图集与文章，支持多条链接并发解析、剪贴板自动识别与系统「分享」直达。",
+                            style = MaterialTheme.typography.bodySmall,
+                            lineHeight = 18.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            SUPPORTED_PLATFORMS.forEach { name ->
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (isDark) {
+                                        MaterialTheme.colorScheme.surfaceContainerHighest
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerLowest
+                                    },
+                                ) {
+                                    Text(
+                                        text = name,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                Text(
+                    text = "如果它帮到了你，欢迎去 GitHub 点一颗 Star 支持项目持续维护！",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+
+                Spacer(Modifier.height(16.dp))
+
+                // 主色实心胶囊按钮：去 GitHub 点 Star
+                Button(
+                    onClick = onOpenRepo,
+                    shape = CircleShape,
+                    interactionSource = starBtnSource,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .pressScale(starBtnSource),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Star,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "去 GitHub 点 Star",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                }
+
+                Spacer(Modifier.height(6.dp))
+
+                // 次级操作行
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!manualTrigger) {
+                        TextButton(
+                            onClick = onNeverShowAgain,
+                            shape = CircleShape,
+                        ) {
+                            Text(
+                                "不再提示",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    TextButton(
+                        onClick = onDismiss,
+                        shape = CircleShape,
+                    ) {
+                        Text(
+                            text = if (manualTrigger) "关闭" else "稍后再说",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
         }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                "给 MediaGrab 点个 Star",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Medium,
-            )
-            Text(
-                "项目开源在 GitHub，欢迎 Star 支持",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.width(10.dp))
-        FilledTonalButton(onClick = onOpenRepo) { Text("去 GitHub") }
     }
 }
 
